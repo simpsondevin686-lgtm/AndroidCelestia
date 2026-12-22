@@ -28,6 +28,9 @@ concurrency:
 env:
   DEPENDENCY_VERSION: '1.0.118'
   CONTENT_COMMIT_HASH: '85134337e37480251055615bc1a3ead763c64312'
+  CCACHE_DIR: /home/runner/.ccache
+  CCACHE_COMPILERCHECK: content
+  CCACHE_MAXSIZE: 1G
 
 jobs:
   check-build:
@@ -102,7 +105,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install Dependencies
-        run: sudo apt update && sudo apt install -y gettext gperf imagemagick wget
+        run: sudo apt update && sudo apt install -y gettext gperf imagemagick wget ccache
 
       - name: Install Sentry CLI
         run: curl -fsSL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION=3.8.2 sh
@@ -137,7 +140,23 @@ jobs:
       - name: Running gperf
         run: sh $GITHUB_WORKSPACE/AndroidCelestia/app/run_gperf.sh $GITHUB_WORKSPACE/Celestia
 
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-
+
+      - name: Cache Native Dependencies
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: AndroidCelestia/dependencies
+          key: deps-${{ runner.os }}-${{ env.DEPENDENCY_VERSION }}
+
       - name: Download Pre-built Dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
           wget https://github.com/celestiamobile/apple-android-dependencies/releases/download/${{ env.DEPENDENCY_VERSION }}/android-dependencies.tar.gz -O /tmp/android-dependencies.tar.gz
           mkdir -p AndroidCelestia/dependencies
@@ -208,6 +227,9 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Build APK
         if: matrix.outputFormat == 'apk'
         working-directory: '${{ github.workspace }}/AndroidCelestia'
@@ -261,12 +283,12 @@ jobs:
           sentry-cli debug-files bundle-jvm --output bundle --debug-id $ZIP_UTILS_BUNDLE_UUID ZipUtils/src/main/java
           sentry-cli debug-files upload --type jvm bundle
           sentry-cli upload-proguard --uuid $PROGUARD_UUID app/build/outputs/mapping/$FLAVOR_TASK/mapping.txt
-          sentry-cli debug-files upload --include-sources Celestia/build/intermediates/cxx/RelWithDebInfo/
-          sentry-cli debug-files upload --include-sources ZipUtils/build/intermediates/cxx/RelWithDebInfo/
+          sentry-cli debug-files upload --include-sources Celestia/build/intermediates/cxx/Release/
+          sentry-cli debug-files upload --include-sources ZipUtils/build/intermediates/cxx/Release/
 
           mkdir symbols
-          cp -r Celestia/build/intermediates/cxx/RelWithDebInfo/**/obj/* symbols
-          cp -r ZipUtils/build/intermediates/cxx/RelWithDebInfo/**/obj/* symbols
+          cp -r Celestia/build/intermediates/cxx/Release/**/obj/* symbols
+          cp -r ZipUtils/build/intermediates/cxx/Release/**/obj/* symbols
 
           mkdir mapping
           cp app/build/outputs/mapping/$FLAVOR_TASK/mapping.txt mapping

@@ -73,8 +73,6 @@ jobs:
         include:
           - outputFormat: apk
             name: APK
-          - outputFormat: aab
-            name: AAB
 
     steps:
       - name: Checkout AndroidCelestia

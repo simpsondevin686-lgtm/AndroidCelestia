@@ -9,16 +9,6 @@
 
 package space.celestia.celestiaui.settings
 
-
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Text
-import androidx.compose.foundation.layout.Column
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -26,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -47,10 +39,11 @@ import space.celestia.celestiaui.R
 import space.celestia.celestiaui.compose.CheckboxRow
 import space.celestia.celestiaui.compose.Footer
 import space.celestia.celestiaui.compose.FooterLink
+import space.celestia.celestiaui.compose.GroupedListItem
+import space.celestia.celestiaui.compose.groupedListContentPadding
 import space.celestia.celestiaui.compose.Header
 import space.celestia.celestiaui.compose.OptionInputDialog
 import space.celestia.celestiaui.compose.RadioButtonRow
-import space.celestia.celestiaui.compose.Separator
 import space.celestia.celestiaui.compose.SliderRow
 import space.celestia.celestiaui.compose.SwitchRow
 import space.celestia.celestiaui.compose.TextRow
@@ -60,6 +53,7 @@ import space.celestia.celestiaui.settings.viewmodel.SettingsCommonItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsIntegerSliderItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsPreferenceIntegerSliderItem
+import space.celestia.celestiaui.settings.viewmodel.SettingsPreferenceResetItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsPreferenceSelectionItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsPreferenceSliderItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsPreferenceSwitchItem
@@ -78,59 +72,76 @@ import java.text.NumberFormat
 fun SettingsEntryScreen(item: SettingsCommonItem, paddingValues: PaddingValues, linkClicked: (String, Boolean) -> Unit) {
     val viewModel: SettingsViewModel = hiltViewModel()
     LazyColumn(modifier = Modifier
-        .nestedScroll(rememberNestedScrollInteropConnection()), contentPadding = paddingValues) {
+        .nestedScroll(rememberNestedScrollInteropConnection()), contentPadding = groupedListContentPadding(paddingValues)) {
+        var visibleSectionCount = 0
         for (index in item.sections.indices) {
             val section = item.sections[index]
+            val visibleRows = section.rows.withIndex()
+                .filter { it.value.isVisible(viewModel) }
+                .map { it.index to it.value.resolvedItem() }
+            val rowOffsets = visibleRows.runningFold(0) { count, (_, row) ->
+                count + if (row is SettingsSelectionSingleItem) {
+                    row.options.size
+                } else {
+                    1
+                }
+            }
+            if (rowOffsets.last() == 0) continue
+            val isFirst = visibleSectionCount == 0
+            visibleSectionCount++
             item(key = "section-$index-header") {
                 val header = section.header
                 if (header.isNullOrEmpty()) {
-                    Spacer(modifier = Modifier.height(dimensionResource(id = R.dimen.list_spacing_short)))
+                    if (!isFirst) {
+                        Spacer(modifier = Modifier.height(dimensionResource(R.dimen.list_group_spacing)))
+                    }
                 } else {
-                    Header(text = header)
+                    Header(text = header, isFirst = isFirst)
                 }
             }
-            val visibleRows = section.rows.withIndex().filter { it.value.isVisible(viewModel) }
-            items(visibleRows, key = { "section-$index-row-${it.index}" }) { indexedItem ->
-                SettingEntry(item = indexedItem.value.resolvedItem(), viewModel = viewModel)
+            itemsIndexed(visibleRows, key = { _, row -> "section-$index-row-${row.first}" }) { rowIndex, row ->
+                SettingEntry(item = row.second, sections = item.sections, viewModel = viewModel, index = rowOffsets[rowIndex], count = rowOffsets.last())
             }
             item(key = "section-$index-footer") {
                 val footer = section.footer
                 when (footer) {
                     is Footer.Text -> {
-                        Footer(text = footer.text)
-                    }
-                    is Footer.TextWithLink -> {
-                        FooterLink(text = footer.text, link = footer.link, linkText = footer.linkText, action = {
-                            linkClicked(it, footer.localizable)
-                        }, modifier = Modifier.fillMaxWidth().padding(
-                            start = dimensionResource(id = R.dimen.section_footer_margin_horizontal),
-                            top = dimensionResource(id = R.dimen.section_footer_margin_top),
-                            end = dimensionResource(id = R.dimen.section_footer_margin_horizontal),
-                            bottom = dimensionResource(id = R.dimen.section_footer_margin_bottom)
-                        ))
-                    }
-                    else -> {}
-                }
-                if (index == item.sections.size - 1) {
-                    Spacer(modifier = Modifier.height(dimensionResource(id = R.dimen.list_spacing_tall)))
-                } else {
-                    val nextHeader = item.sections[index + 1].header
-                    if (nextHeader.isNullOrEmpty()) {
-                        Spacer(modifier = Modifier.height(dimensionResource(id = R.dimen.list_spacing_short)))
-                        if (footer == null) {
-                            Separator()
+                        if (footer.text.isNotEmpty()) {
+                            Footer(text = footer.text)
                         }
                     }
+                    is Footer.TextWithLink -> {
+                        if (footer.text.isNotEmpty()) {
+                            FooterLink(text = footer.text, link = footer.link, linkText = footer.linkText, action = {
+                                linkClicked(it, footer.localizable)
+                            }, modifier = Modifier.fillMaxWidth().padding(
+                                start = dimensionResource(id = R.dimen.section_footer_margin_horizontal),
+                                top = dimensionResource(id = R.dimen.section_footer_margin_top),
+                                end = dimensionResource(id = R.dimen.section_footer_margin_horizontal),
+                                bottom = dimensionResource(id = R.dimen.section_footer_margin_bottom)
+                            ))
+                        }
+                    }
+                    else -> {}
                 }
             }
         }
     }
-
-    
 }
 
 @Composable
-private fun SettingEntry(item: SettingsItem, viewModel: SettingsViewModel) {
+private fun SettingEntry(item: SettingsItem, sections: List<SettingsCommonItem.Section>, viewModel: SettingsViewModel, index: Int, count: Int) {
+    if (item is SettingsSelectionSingleItem || item is SettingsPreferenceResetItem) {
+        SettingEntryContent(item, sections, viewModel, index, count)
+    } else {
+        GroupedListItem(index, count) {
+            SettingEntryContent(item, sections, viewModel, index, count)
+        }
+    }
+}
+
+@Composable
+private fun SettingEntryContent(item: SettingsItem, sections: List<SettingsCommonItem.Section>, viewModel: SettingsViewModel, index: Int, count: Int) {
     val scope = rememberCoroutineScope()
     when (item) {
         is SettingsSwitchItem -> {
@@ -140,24 +151,12 @@ private fun SettingEntry(item: SettingsItem, viewModel: SettingsViewModel) {
             when (item.representation) {
                 SettingsSwitchItem.Representation.Switch -> {
                     SwitchRow(primaryText = item.name, secondaryText = item.subtitle, checked = on, onCheckedChange = { newValue ->
-                        on = newValue
-                        if (!item.volatile)
-                            viewModel.coreSettings[PreferenceManager.CustomKey(item.key)] = if (newValue) "1" else "0"
-                        viewModel.refreshSettingVisibility()
-                        scope.launch(viewModel.executor.asCoroutineDispatcher()) {
-                            viewModel.appCore.setBooleanValueForField(item.key, newValue)
-                        }
+                        on = viewModel.setBooleanSetting(item, newValue)
                     })
                 }
                 SettingsSwitchItem.Representation.Checkmark -> {
                     CheckboxRow(primaryText = item.name, secondaryText = item.subtitle, checked = on, onCheckedChange = { newValue ->
-                        on = newValue
-                        if (!item.volatile)
-                            viewModel.coreSettings[PreferenceManager.CustomKey(item.key)] = if (newValue) "1" else "0"
-                        viewModel.refreshSettingVisibility()
-                        scope.launch(viewModel.executor.asCoroutineDispatcher()) {
-                            viewModel.appCore.setBooleanValueForField(item.key, newValue)
-                        }
+                        on = viewModel.setBooleanSetting(item, newValue)
                     })
                 }
             }
@@ -174,23 +173,22 @@ private fun SettingEntry(item: SettingsItem, viewModel: SettingsViewModel) {
                     }
                 )
             }
-            if (item.showTitle) {
-                TextRow(primaryText = item.name, secondaryText = item.subtitle)
-            }
-            for (option in item.options) {
-                RadioButtonRow(primaryText = option.second, selected = option.first == selected) {
-                    selected = option.first
-                    viewModel.coreSettings[PreferenceManager.CustomKey(item.key)] = option.first.toString()
-                    viewModel.refreshSettingVisibility()
-                    scope.launch(viewModel.executor.asCoroutineDispatcher()) {
-                        viewModel.appCore.setIntValueForField(item.key, option.first)
+            for ((optionIndex, option) in item.options.withIndex()) {
+                GroupedListItem(index + optionIndex, count) {
+                    RadioButtonRow(primaryText = option.second, secondaryText = item.optionSubtitles[option.first], selected = option.first == selected) {
+                        selected = option.first
+                        viewModel.coreSettings[PreferenceManager.CustomKey(item.key)] = option.first.toString()
+                        viewModel.refreshSettingVisibility()
+                        scope.launch(viewModel.executor.asCoroutineDispatcher()) {
+                            viewModel.appCore.setIntValueForField(item.key, option.first)
+                        }
                     }
                 }
             }
         }
 
         is SettingsPreferenceSwitchItem -> {
-            var on by remember {
+            var on by remember(viewModel.visibilityRevision.intValue) {
                 mutableStateOf(when (viewModel.appSettings[item.key]) { "true" -> true "false" -> false else -> item.defaultOn })
             }
             SwitchRow(primaryText = item.name, secondaryText = item.subtitle, checked = on, onCheckedChange = { newValue ->
@@ -201,7 +199,7 @@ private fun SettingEntry(item: SettingsItem, viewModel: SettingsViewModel) {
         }
 
         is SettingsPreferenceSelectionItem -> {
-            var selected by remember {
+            var selected by remember(viewModel.visibilityRevision.intValue) {
                 mutableIntStateOf(viewModel.appSettings[item.key]?.toIntOrNull() ?: item.defaultSelection)
             }
             var showOptions by remember {  mutableStateOf(false) }
@@ -228,44 +226,11 @@ private fun SettingEntry(item: SettingsItem, viewModel: SettingsViewModel) {
         }
 
         is SettingsActionItem -> {
-            var showSimDialog by remember { mutableStateOf(false) }
-            if (item.action == 9999) {
-                TextRow(primaryText = item.name, modifier = Modifier.clickable { showSimDialog = true })
-            } else {
-                TextRow(primaryText = item.name, modifier = Modifier.clickable(onClick = dropUnlessResumed {
-                    scope.launch(viewModel.executor.asCoroutineDispatcher()) {
-                        viewModel.appCore.charEnter(item.action)
-                    }
-                }))
-            }
-            if (showSimDialog) {
-                var magStr by remember { mutableStateOf("10") }
-                var diaStr by remember { mutableStateOf("50") }
-                AlertDialog(
-                    onDismissRequest = { showSimDialog = false },
-                    title = { Text("Simulate Optics") },
-                    text = {
-                        Column {
-                            OutlinedTextField(value = magStr, onValueChange = { magStr = it }, label = { Text("Magnification") })
-                            OutlinedTextField(value = diaStr, onValueChange = { diaStr = it }, label = { Text("Diameter (mm)") })
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            val mag = magStr.toFloatOrNull() ?: 1f
-                            val dia = diaStr.toFloatOrNull() ?: 7f
-                            viewModel.appCore.simulateOptics(mag, dia)
-                            showSimDialog = false
-                        }) { Text("Start") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { 
-                            viewModel.appCore.stopSimulatingOptics()
-                            showSimDialog = false 
-                        }) { Text("Stop Simulating") }
-                    }
-                )
-            }
+            TextRow(primaryText = item.name, modifier = Modifier.clickable(onClick = dropUnlessResumed {
+                scope.launch(viewModel.executor.asCoroutineDispatcher()) {
+                    viewModel.appCore.charEnter(item.action)
+                }
+            }))
         }
 
         is SettingsUnknownTextItem -> {
@@ -337,6 +302,7 @@ private fun SettingEntry(item: SettingsItem, viewModel: SettingsViewModel) {
                 secondaryText = item.subtitle,
                 value = value,
                 valueRange = valueRange,
+                steps = item.steps,
                 valueText = valueFormatter.format(sliderToActual(value)),
                 onValueChange = { newValue ->
                     value = newValue
@@ -355,7 +321,7 @@ private fun SettingEntry(item: SettingsItem, viewModel: SettingsViewModel) {
             val valueFormatter = remember {
                 NumberFormat.getIntegerInstance()
             }
-            var selectedIndex by remember {
+            var selectedIndex by remember(viewModel.visibilityRevision.intValue) {
                 mutableIntStateOf(item.values.indexOf(storedValue).takeIf { it >= 0 } ?: defaultIndex)
             }
             SliderRow(
@@ -378,7 +344,7 @@ private fun SettingEntry(item: SettingsItem, viewModel: SettingsViewModel) {
                     maximumFractionDigits = 2
                 }
             }
-            var value by remember {
+            var value by remember(viewModel.visibilityRevision.intValue) {
                 mutableFloatStateOf(viewModel.appSettings[item.key]?.toFloat() ?: item.defaultValue.toFloat())
             }
             SliderRow(
@@ -392,6 +358,32 @@ private fun SettingEntry(item: SettingsItem, viewModel: SettingsViewModel) {
                     viewModel.appSettings[item.key] = newValue.toString()
                 }
             )
+        }
+
+        is SettingsPreferenceResetItem -> {
+            FilledTonalButton(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = dimensionResource(id = R.dimen.list_item_medium_margin_horizontal),
+                        vertical = dimensionResource(id = R.dimen.common_page_medium_gap_vertical),
+                    ),
+                onClick = dropUnlessResumed {
+                    for (section in sections) {
+                        for (row in section.rows) {
+                            when (val resolved = row.resolvedItem()) {
+                                is SettingsPreferenceSwitchItem -> viewModel.appSettings[resolved.key] = null
+                                is SettingsPreferenceSelectionItem -> viewModel.appSettings[resolved.key] = null
+                                is SettingsPreferenceIntegerSliderItem -> viewModel.appSettings[resolved.key] = null
+                                is SettingsPreferenceSliderItem -> viewModel.appSettings[resolved.key] = null
+                            }
+                        }
+                    }
+                    viewModel.refreshSettingVisibility()
+                }
+            ) {
+                Text(text = item.name)
+            }
         }
     }
 }

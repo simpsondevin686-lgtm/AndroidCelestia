@@ -13,7 +13,6 @@ import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -26,14 +25,10 @@ import android.util.LayoutDirection
 import android.util.Log
 import android.view.ContextMenu
 import android.view.Display
-import android.view.LayoutInflater
 import android.view.Menu
-import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -66,31 +61,22 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.dimensionResource
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ShareCompat
-import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.core.os.LocaleListCompat
-import androidx.core.view.GravityCompat
 import androidx.core.view.MenuCompat
-import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.drawerlayout.widget.DrawerLayout
-import androidx.drawerlayout.widget.DrawerLayout.DrawerListener
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.floatingtoolbar.FloatingToolbarLayout
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.AndroidEntryPoint
@@ -105,7 +91,6 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import space.celestia.celestia.AppCore
@@ -143,6 +128,7 @@ import space.celestia.celestiaui.resource.model.FeatureFlags
 import space.celestia.celestiaui.resource.model.FeatureFlagsManager
 import space.celestia.celestiaui.resource.model.ResourceAPIService
 import space.celestia.celestiaui.settings.viewmodel.SettingsKey
+import space.celestia.celestiaui.settings.viewmodel.interactionInertiaEnabled
 import space.celestia.celestiaui.tool.ToolScreen
 import space.celestia.celestiaui.tool.viewmodel.ToolPage
 import space.celestia.celestiaui.utils.AppStatusReporter
@@ -159,10 +145,9 @@ import space.celestia.mobilecelestia.celestia.CelestiaScreen
 import space.celestia.mobilecelestia.celestia.viewmodel.RendererSettings
 import space.celestia.mobilecelestia.celestia.viewmodel.RendererViewModel
 import space.celestia.mobilecelestia.common.EdgeInsets
-import space.celestia.mobilecelestia.common.RoundedCorners
-import space.celestia.mobilecelestia.common.SHEET_MAX_FULL_WIDTH_DP
 import space.celestia.mobilecelestia.common.SheetLayout
 import space.celestia.mobilecelestia.common.rememberSafeAreaInsets
+import space.celestia.mobilecelestia.common.saveScreenshotAsync
 import space.celestia.mobilecelestia.compose.DrawerAlignment
 import space.celestia.mobilecelestia.compose.ModalNavigationDrawer
 import space.celestia.mobilecelestia.control.BottomControlAction
@@ -171,6 +156,7 @@ import space.celestia.mobilecelestia.control.CustomAction
 import space.celestia.mobilecelestia.control.CustomActionType
 import space.celestia.mobilecelestia.control.InstantAction
 import space.celestia.mobilecelestia.control.OverflowItem
+import space.celestia.mobilecelestia.control.PlaybackControls
 import space.celestia.mobilecelestia.loading.LoadingScreen
 import space.celestia.mobilecelestia.menu.MenuScreen
 import space.celestia.mobilecelestia.menu.ToolbarAction
@@ -184,7 +170,6 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executor
 import javax.inject.Inject
-import kotlin.coroutines.resume
 import kotlin.system.exitProcess
 
 @AndroidEntryPoint
@@ -246,7 +231,6 @@ class MainActivity : AppCompatActivity(),
 
     private lateinit var appStatusReporter: AppStatusReporter
 
-    private lateinit var drawerLayout: DrawerLayout
     private var composeDrawer: ComposeDrawer? = null
 
     private data class ComposeDrawer(
@@ -280,7 +264,7 @@ class MainActivity : AppCompatActivity(),
 
     private var onBackPressedCallback: OnBackPressedCallback? = null
 
-    private lateinit var mediaRouter: MediaRouter
+    private var mediaRouter: MediaRouter? = null
     private var activePresentation: CelestiaPresentation? = null
     private var pendingDisplay: Display? = null
 
@@ -319,10 +303,16 @@ class MainActivity : AppCompatActivity(),
 
         super.onCreate(savedState)
 
-        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
-        gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-
-        mediaRouter = getSystemService(MEDIA_ROUTER_SERVICE) as MediaRouter
+        mediaRouter = try {
+            getSystemService(MediaRouter::class.java).also { router ->
+                if (router == null) {
+                    Log.w(TAG, "MediaRouter is unavailable; external display routing is disabled.")
+                }
+            }
+        } catch (error: SecurityException) {
+            Log.e(TAG, "Failed to initialize MediaRouter; external display routing is disabled.", error)
+            null
+        }
 
         Log.d(TAG, "Creating MainActivity")
 
@@ -338,64 +328,16 @@ class MainActivity : AppCompatActivity(),
             )
         }
 
-        showPrivacyAlertIfNeeded()
+        requestPrivacyConsentIfNeeded()
 
         window.setFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON, WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         appStatusReporter.register(this)
 
-        if (featureFlags.composeSurfaceV5) {
-            setContent {
-                Mdc3Theme {
-                    MainContentWithDrawer()
-                }
+        setContent {
+            Mdc3Theme {
+                MainContentWithDrawer()
             }
-        } else {
-            setContentView(R.layout.activity_main)
-            drawerLayout = findViewById(R.id.drawer_container)
-
-            val mainContentView = findViewById<ComposeView>(R.id.main_content)
-            mainContentView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            mainContentView.setContent {
-                Mdc3Theme {
-                    MainContent()
-                }
-            }
-
-            findViewById<ComposeView>(R.id.drawer_content).apply {
-                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-                setContent {
-                    Mdc3Theme {
-                        showCelestiaPlus.value?.let { show ->
-                            MenuScreen(if (show) listOf(listOf(ToolbarAction.CelestiaPlus)) else listOf()) { action ->
-                                toolbarActionSelected(action)
-                            }
-                        }
-                    }
-                }
-            }
-
-            val weakSelf = WeakReference(this)
-            drawerLayout.setDrawerLockMode(if (drawerLayout.isDrawerOpen(GravityCompat.END)) DrawerLayout.LOCK_MODE_UNLOCKED else DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
-            drawerLayout.addDrawerListener(object: DrawerListener {
-                override fun onDrawerSlide(drawerView: View, slideOffset: Float) {}
-
-                override fun onDrawerOpened(drawerView: View) {
-                    weakSelf.get()?.drawerLayout?.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED)
-                }
-
-                override fun onDrawerClosed(drawerView: View) {
-                    weakSelf.get()?.drawerLayout?.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
-                }
-
-                override fun onDrawerStateChanged(newState: Int) {}
-            })
-        }
-
-        // Handle notch
-        ViewCompat.setOnApplyWindowInsetsListener(findViewById<View>(android.R.id.content).rootView) { _, insets ->
-            updateConfiguration(resources.configuration, insets)
-            return@setOnApplyWindowInsetsListener insets
         }
 
         if (currentState == AppStatusReporter.State.LOADING_FAILURE || currentState == AppStatusReporter.State.EXTERNAL_LOADING_FAILURE) {
@@ -425,9 +367,6 @@ class MainActivity : AppCompatActivity(),
             }
         }
 
-        val rootView = findViewById<View>(android.R.id.content).rootView
-        updateConfiguration(resources.configuration, ViewCompat.getRootWindowInsets(rootView))
-
         handleIntent(intent)
     }
 
@@ -440,18 +379,18 @@ class MainActivity : AppCompatActivity(),
         super.onResume()
 
         setUpDisplayListenerIfNeeded()
-        if (sessionSettings.isGyroscopeEnabled) {
+        if (::sensorManager.isInitialized && sessionSettings.isGyroscopeEnabled) {
             updateGyroscope(true)
         }
     }
 
     override fun onPause() {
         mediaRouterCallback?.let {
-            mediaRouter.removeCallback(it)
+            mediaRouter?.removeCallback(it)
         }
         mediaRouterCallback = null
 
-        if (isGyroscopeActive) {
+        if (::sensorManager.isInitialized && isGyroscopeActive) {
             sensorManager.unregisterListener(this, gyroscope)
             lastRotationQuaternion = null
             isGyroscopeActive = false
@@ -470,13 +409,6 @@ class MainActivity : AppCompatActivity(),
         super.onDestroy()
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-
-        val rootView = findViewById<View>(android.R.id.content).rootView
-        updateConfiguration(newConfig, ViewCompat.getRootWindowInsets(rootView))
-    }
-
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemUI()
@@ -484,6 +416,7 @@ class MainActivity : AppCompatActivity(),
 
     private fun setUpDisplayListenerIfNeeded() {
         if (!readyForInteraction) return
+        val router = mediaRouter ?: return
 
         if (mediaRouterCallback == null) {
             val callback = object: MediaRouter.SimpleCallback() {
@@ -505,7 +438,7 @@ class MainActivity : AppCompatActivity(),
                     updatePresentation()
                 }
             }
-            mediaRouter.addCallback(MediaRouter.ROUTE_TYPE_LIVE_VIDEO, callback)
+            router.addCallback(MediaRouter.ROUTE_TYPE_LIVE_VIDEO, callback)
             this.mediaRouterCallback = callback
         }
 
@@ -514,8 +447,9 @@ class MainActivity : AppCompatActivity(),
 
     @SuppressLint("DiscouragedPrivateApi")
     private fun updatePresentation() {
+        val router = mediaRouter ?: return
         // Get the current route and its presentation display.
-        val route: MediaRouter.RouteInfo? = mediaRouter.getSelectedRoute(
+        val route: MediaRouter.RouteInfo? = router.getSelectedRoute(
             MediaRouter.ROUTE_TYPE_LIVE_VIDEO
         )
 
@@ -583,7 +517,7 @@ class MainActivity : AppCompatActivity(),
         )
     }
 
-    private fun showPrivacyAlertIfNeeded() {
+    private fun requestPrivacyConsentIfNeeded() {
         if (appSettings[PreferenceManager.PredefinedKey.PrivacyPolicyAccepted] != "true" && Locale.getDefault().country == Locale.CHINA.country) {
             val builder = MaterialAlertDialogBuilder(this)
             builder.setCancelable(false)
@@ -591,12 +525,17 @@ class MainActivity : AppCompatActivity(),
             builder.setMessage(R.string.privacy_policy_alert_detail)
             builder.setNeutralButton(R.string.privacy_policy_alert_show_policy_button_title) { _, _ ->
                 val baseURL = "https://celestia.mobi/privacy"
-                val uri = baseURL.toUri().buildUpon().appendQueryParameter("lang", "zh_CN").build()
+                // AppCore.getLanguage() might not be ready yet
+                val uri = baseURL.toUri().buildUpon().appendQueryParameter("lang", getString(R.string.celestia_language)).build()
                 openURI(uri)
-                showPrivacyAlertIfNeeded()
+                requestPrivacyConsentIfNeeded()
             }
             builder.setPositiveButton(R.string.privacy_policy_alert_accept_button_title) { _, _ ->
                 appSettings[PreferenceManager.PredefinedKey.PrivacyPolicyAccepted] = "true"
+                initializeConsentDependentServices()
+                if (readyForInteraction) {
+                    initialSetUpComplete()
+                }
             }
             builder.setNegativeButton(R.string.privacy_policy_alert_decline_button_title) { dialog, _ ->
                 dialog.cancel()
@@ -604,25 +543,22 @@ class MainActivity : AppCompatActivity(),
                 exitProcess(0)
             }
             builder.show()
+        } else {
+            initializeConsentDependentServices()
         }
     }
 
-    private fun updateConfiguration(configuration: Configuration, windowInsets: WindowInsetsCompat?) {
-        val isRTL = configuration.layoutDirection == LayoutDirection.RTL
+    private fun initializeConsentDependentServices() {
+        (application as CelestiaApplication).setUpSentryIfNeeded()
+        initializeSensors()
+    }
 
-        val hasRegularHorizontalSpace =  configuration.screenWidthDp > SHEET_MAX_FULL_WIDTH_DP
-
-        val safeInsets = EdgeInsets(
-            windowInsets,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) RoundedCorners(windowInsets) else RoundedCorners(0, 0, 0, 0),
-            hasRegularHorizontalSpace
-        )
-
-        val safeInsetEnd = if (isRTL) safeInsets.left else safeInsets.right
-
-        if (!featureFlags.composeSurfaceV5) {
-            val drawerParams = findViewById<View>(R.id.drawer_content).layoutParams
-            drawerParams.width = resources.getDimensionPixelSize(R.dimen.toolbar_default_width) + safeInsetEnd
+    private fun initializeSensors() {
+        if (::sensorManager.isInitialized) return
+        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
+        gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && sessionSettings.isGyroscopeEnabled) {
+            updateGyroscope(true)
         }
     }
 
@@ -693,10 +629,6 @@ class MainActivity : AppCompatActivity(),
     private fun celestiaLoadingFinished() {
         viewModel.loadingVisible.value = false
         showCelestiaPlus.value = purchaseManager.canUseInAppPurchase()
-        if (!featureFlags.composeSurfaceV5) {
-            findViewById<View>(R.id.drawer_content).visibility = View.VISIBLE
-        }
-
         if (onBackPressedCallback == null) {
             val weakSelf = WeakReference(this)
             val backPressedCallback = object : OnBackPressedCallback(true) {
@@ -710,6 +642,8 @@ class MainActivity : AppCompatActivity(),
                         self.lifecycleScope.launch {
                             self.hideOverlay(true)
                         }
+                    } else if (!viewModel.controlViewVisible.value) {
+                        viewModel.controlViewVisible.value = true
                     } else if (!self.isAskingForExit) {
                         self.isAskingForExit = true
                         self.showAlert(
@@ -758,13 +692,6 @@ class MainActivity : AppCompatActivity(),
 
     private fun celestiaLoadingFailed() {
         appStatusReporter.updateStatus(CelestiaString("Loading Celestia failed…", "Celestia loading failed"))
-    }
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-
-        val rootView = findViewById<View>(android.R.id.content).rootView
-        updateConfiguration(resources.configuration, ViewCompat.getRootWindowInsets(rootView))
     }
 
     private fun copyAssetIfNeeded() {
@@ -924,7 +851,7 @@ class MainActivity : AppCompatActivity(),
         // Check news
         lifecycleScope.launch {
             try {
-                val result = resourceAPI.latest(platform.name, platform.flavor, "news", lang)
+                val result = resourceAPI.latest(platform.name, platform.distribution(), "news", lang)
                 if (appSettings[PreferenceManager.PredefinedKey.LastNewsID] != result.id) {
                     latestNewsID = result.id
                     showBottomSheetTool(ToolPage.Article(result.id))
@@ -1039,6 +966,10 @@ class MainActivity : AppCompatActivity(),
                 doubles[key.valueString] = cus
         }
 
+        // Apply the rollout policy after defaults without overwriting the user's preference.
+        bools[SettingsKey.EnableInteractionInertia.valueString] =
+            featureFlags.interactionInertiaEnabled(coreSettings[SettingsKey.EnableInteractionInertia])
+
         for ((key, value) in bools) {
             appCore.setBooleanValueForField(key, value)
         }
@@ -1131,6 +1062,11 @@ class MainActivity : AppCompatActivity(),
         val scriptDirs = if (appSettings[PreferenceManager.PredefinedKey.UseMediaDirForAddons] == "true") listOf(mediaScriptDir, dataScriptDir) else listOf(dataScriptDir, mediaScriptDir)
         addonPaths = createDirectoriesIfNeeded(addonDirs.mapNotNull { it })
         extraScriptPaths = createDirectoriesIfNeeded(scriptDirs.mapNotNull { it })
+        extraHookPaths = createDirectoriesIfNeeded(addonDirs.mapNotNull { it?.parentFile?.let { parent -> File(parent, "hooks") } })
+        resourceManager.addonDirectory = addonPaths.firstOrNull()
+        resourceManager.scriptDirectory = extraScriptPaths.firstOrNull()
+        resourceManager.hookDirectories = extraHookPaths
+        resourceManager.legacyHookDirectories = addonPaths
     }
 
     private fun createDirectoriesIfNeeded(dirs: List<File>): List<String> {
@@ -1154,18 +1090,13 @@ class MainActivity : AppCompatActivity(),
 
     private fun showToolbar() = lifecycleScope.launch {
         hideOverlay(true)
-        if (featureFlags.composeSurfaceV5) {
-            performComposeDrawerOperation { open() }
-        } else {
-            drawerLayout.openDrawer(GravityCompat.END, true)
-        }
+        performComposeDrawerOperation { open() }
     }
 
     private fun toolbarActionSelected(action: ToolbarAction) {
         executeToolbarAction(action)
     }
 
-    
     private fun executeToolbarAction(action: ToolbarAction) {
         when (action) {
             ToolbarAction.Search -> {
@@ -1454,7 +1385,7 @@ class MainActivity : AppCompatActivity(),
             withContext(Dispatchers.Main) {
                 pendingTarget = selection
                 pendingReferenceMarkStates = referenceMarkStates
-                contextMenuView?.showContextMenu(x / rendererSettings.scaleFactor, y / rendererSettings.scaleFactor)
+                contextMenuView?.showContextMenu(x, y)
             }
         }
     }
@@ -1465,14 +1396,19 @@ class MainActivity : AppCompatActivity(),
 
         browserItems.clear()
 
-        fun createSubMenu(menu: Menu, browserItem: BrowserItem) {
+        val menuActions = CelestiaAction.allActions
+        val menuActionTitles = menuActions.map { it.title }
+        var remainingBrowserMenuItems = MAX_CONTEXT_MENU_BROWSER_ITEMS
+
+        fun createSubMenu(menu: Menu, browserItem: BrowserItem, parentSelection: Selection, depth: Int) {
             val obj = browserItem.`object`
-            if (obj != null) {
+            val targetSelection = if (depth > 0 && obj != null) Selection(obj) else parentSelection
+            if (depth > 0 && obj != null) {
                 menu.add(GROUP_BROWSER_ITEM_GET_INFO, browserItems.size, Menu.NONE, CelestiaString("Get Info", "Action for getting info about current selected object")).setOnMenuItemClickListener { _ ->
                     showInfo(Selection(obj))
                     return@setOnMenuItemClickListener true
                 }
-                val actionCount = CelestiaAction.allActions.size + 1 // All actions + select
+                val actionCount = menuActions.size + 1 // All actions + select
                 menu.add(GROUP_BROWSER_ITEM_ACTIONS, browserItems.size * actionCount, Menu.NONE, CelestiaString("Select", "Select an object")).setOnMenuItemClickListener { _ ->
                     lifecycleScope.launch(executor.asCoroutineDispatcher()) {
                         val newSelection = Selection(obj)
@@ -1480,23 +1416,50 @@ class MainActivity : AppCompatActivity(),
                     }
                     return@setOnMenuItemClickListener true
                 }
-                for (action in CelestiaAction.allActions.withIndex()) {
-                    menu.add(GROUP_BROWSER_ITEM_ACTIONS, browserItems.size * actionCount + action.index + 1, Menu.NONE, action.value.title).setOnMenuItemClickListener { _ ->
+                for ((index, value) in menuActions.withIndex()) {
+                    menu.add(GROUP_BROWSER_ITEM_ACTIONS, browserItems.size * actionCount + index + 1, Menu.NONE, menuActionTitles[index]).setOnMenuItemClickListener { _ ->
                         lifecycleScope.launch(executor.asCoroutineDispatcher()) {
                             val newSelection = Selection(obj)
                             appCore.simulation.selection = newSelection
-                            appCore.perform(action.value)
+                            appCore.perform(value)
                         }
                         return@setOnMenuItemClickListener true
                     }
                 }
                 browserItems.add(browserItem)
             }
-            browserItem.children.withIndex().forEach {
-                val subMenu = menu.addSubMenu(GROUP_BROWSER_ITEM, 0, Menu.NONE, browserItem.childNameAtIndex(it.index))
-                createSubMenu(subMenu, it.value)
+            val children = browserItem.children
+            if (children.isNotEmpty()) {
+                // Reserve a fallback entry before descendants consume the shared budget.
+                remainingBrowserMenuItems--
+                var shouldInsertShowMore = depth >= MAX_CONTEXT_MENU_DEPTH
+                if (!shouldInsertShowMore) {
+                    for ((index, child) in children.withIndex()) {
+                        val itemCost = if (child.`object` != null) menuActions.size + 3 else 1
+                        if (remainingBrowserMenuItems < itemCost + 1) {
+                            shouldInsertShowMore = true
+                            break
+                        }
+                        remainingBrowserMenuItems -= itemCost
+                        val title = if (depth == 0) child.name else browserItem.childNameAtIndex(index)
+                        val subMenu = menu.addSubMenu(GROUP_BROWSER_ITEM, 0, Menu.NONE, title)
+                        createSubMenu(subMenu, child, targetSelection, depth + 1)
+                    }
+                }
+                if (shouldInsertShowMore) {
+                    menu.add(GROUP_BROWSER_ITEM, 0, Menu.NONE, CelestiaString("Show More\u2026", "Menu action to indicate that more items that are not shown in the menu")).setOnMenuItemClickListener {
+                        lifecycleScope.launch {
+                            showBottomSheetTool(ToolPage.SubsystemBrowser(targetSelection))
+                        }
+                        true
+                    }
+                } else {
+                    remainingBrowserMenuItems++
+                }
             }
-            MenuCompat.setGroupDividerEnabled(menu, true)
+            if (depth > 0) {
+                MenuCompat.setGroupDividerEnabled(menu, true)
+            }
         }
 
         menu.add(GROUP_HEADER, 0, Menu.NONE, appCore.simulation.universe.getNameForSelection(selection)).isEnabled = false
@@ -1511,11 +1474,11 @@ class MainActivity : AppCompatActivity(),
             }
             return@setOnMenuItemClickListener true
         }
-        for (action in CelestiaAction.allActions.withIndex()) {
-            menu.add(GROUP_ACTION, action.index + 1, Menu.NONE, action.value.title).setOnMenuItemClickListener { _ ->
+        for ((index, value) in menuActions.withIndex()) {
+            menu.add(GROUP_ACTION, index + 1, Menu.NONE, menuActionTitles[index]).setOnMenuItemClickListener { _ ->
                 lifecycleScope.launch(executor.asCoroutineDispatcher()) {
                     appCore.simulation.selection = selection
-                    appCore.perform(action.value)
+                    appCore.perform(value)
                 }
                 return@setOnMenuItemClickListener true
             }
@@ -1529,10 +1492,7 @@ class MainActivity : AppCompatActivity(),
                 obj,
                 appCore.simulation.universe
             )
-            for (child in browserItem.children) {
-                val subMenu = menu.addSubMenu(GROUP_BROWSER_ITEM, 0, Menu.NONE, child.name)
-                createSubMenu(subMenu, child)
-            }
+            createSubMenu(menu, browserItem, selection, 0)
         }
 
         if (obj is Body) {
@@ -1545,10 +1505,12 @@ class MainActivity : AppCompatActivity(),
                     }
                     return@setOnMenuItemClickListener true
                 }
-                for (alternateSurface in alternateSurfaces.withIndex()) {
-                    subMenu.add(GROUP_ALT_SURFACE, alternateSurface.index + 1, Menu.NONE, alternateSurface.value).setOnMenuItemClickListener { _ ->
+                for ((index, value) in alternateSurfaces.withIndex()) {
+                    subMenu.add(GROUP_ALT_SURFACE, index + 1, Menu.NONE,
+                        value
+                    ).setOnMenuItemClickListener { _ ->
                         lifecycleScope.launch(executor.asCoroutineDispatcher()) {
-                            appCore.simulation.activeObserver.displayedSurface = alternateSurface.value
+                            appCore.simulation.activeObserver.displayedSurface = value
                         }
                         return@setOnMenuItemClickListener true
                     }
@@ -1581,12 +1543,12 @@ class MainActivity : AppCompatActivity(),
 
         val markMenu = menu.addSubMenu(GROUP_MARK_TOP, 0, Menu.NONE, CelestiaString("Mark", "Mark an object"))
         val availableMarkers = getAvailableMarkers()
-        for (marker in availableMarkers.withIndex()) {
-            markMenu.add(GROUP_MARK, marker.index, Menu.NONE, marker.value).setOnMenuItemClickListener { _ ->
-                if (marker.index >= Universe.MARKER_COUNT) {
+        for ((index, value) in availableMarkers.withIndex()) {
+            markMenu.add(GROUP_MARK, index, Menu.NONE, value).setOnMenuItemClickListener { _ ->
+                if (index >= Universe.MARKER_COUNT) {
                     appCore.simulation.universe.unmark(selection)
                 } else {
-                    appCore.simulation.universe.mark(selection, marker.index)
+                    appCore.simulation.universe.mark(selection, index)
                     appCore.showMarkers = true
                 }
                 return@setOnMenuItemClickListener true
@@ -1610,38 +1572,10 @@ class MainActivity : AppCompatActivity(),
     }
 
     private suspend fun hideMenu(animated: Boolean) {
-        if (featureFlags.composeSurfaceV5) {
-            if (composeDrawer?.state?.isOpen == true) {
-                performComposeDrawerOperation {
-                    if (animated) close() else snapTo(DrawerValue.Closed)
-                }
+        if (composeDrawer?.state?.isOpen == true) {
+            performComposeDrawerOperation {
+                if (animated) close() else snapTo(DrawerValue.Closed)
             }
-            return
-        }
-
-        suspendCancellableCoroutine { cont ->
-            if (!drawerLayout.isDrawerOpen(GravityCompat.END)) {
-                cont.resume(Unit)
-                return@suspendCancellableCoroutine
-            }
-
-            val weakSelf = WeakReference(this)
-
-            val listener = object: DrawerListener {
-                override fun onDrawerSlide(drawerView: View, slideOffset: Float) {}
-                override fun onDrawerOpened(drawerView: View) {}
-
-                override fun onDrawerClosed(drawerView: View) {
-                    cont.resume(Unit)
-                    val self = weakSelf.get() ?: return
-                    self.drawerLayout.removeDrawerListener(this)
-                }
-
-                override fun onDrawerStateChanged(newState: Int) {}
-            }
-
-            drawerLayout.addDrawerListener(listener)
-            drawerLayout.closeDrawer(GravityCompat.END, animated)
         }
     }
 
@@ -1731,11 +1665,11 @@ class MainActivity : AppCompatActivity(),
         val proposedScreenshotFile = File(parentDirectory, "screenshot.png")
         val celestiaInfo = withContext(executor.asCoroutineDispatcher()) {
             val renderInfo = appCore.renderInfo
-            val success = appCore.saveScreenshot(proposedScreenshotFile.absolutePath, AppCore.IMAGE_TYPE_PNG)
             val url = appCore.currentURL
-            return@withContext Triple(renderInfo, url, success)
+            return@withContext Pair(renderInfo, url)
         }
-        val screenshotFile = if (celestiaInfo.third) proposedScreenshotFile else null
+        val success = renderer.saveScreenshotAsync(proposedScreenshotFile.absolutePath, AppCore.IMAGE_TYPE_PNG)
+        val screenshotFile = if (success) proposedScreenshotFile else null
         val renderInfoFile = writeTextToFileWithName(celestiaInfo.first, parentDirectory, "renderinfo.txt")
         val urlInfoFile = writeTextToFileWithName(celestiaInfo.second, parentDirectory, "urlinfo.txt")
         val addons =
@@ -1876,15 +1810,13 @@ class MainActivity : AppCompatActivity(),
         shareURLDirect(urlAndName.second, urlAndName.first)
     }
 
-    private fun shareImage() = lifecycleScope.launch {
+    private fun shareImage(transparent: Boolean = false) = lifecycleScope.launch {
         val directory = File(cacheDir, "screenshots")
         if (!directory.exists())
             directory.mkdir()
 
         val file = File(directory, "${UUID.randomUUID()}.png")
-        val success = withContext(executor.asCoroutineDispatcher()) {
-            return@withContext appCore.saveScreenshot(file.absolutePath, AppCore.IMAGE_TYPE_PNG)
-        }
+        val success = renderer.saveScreenshotAsync(file.absolutePath, AppCore.IMAGE_TYPE_PNG, transparent)
         if (success) {
             shareFile(file, "image/png")
         } else {
@@ -1955,7 +1887,21 @@ class MainActivity : AppCompatActivity(),
                     )
                 ) {
                     showCelestiaPlus.value?.let { show ->
-                        MenuScreen(if (show) listOf(listOf(ToolbarAction.CelestiaPlus)) else listOf()) { action ->
+                        MenuScreen(
+                            if (show) listOf(listOf(ToolbarAction.CelestiaPlus)) else listOf(),
+                            shareImage = { transparent ->
+                                lifecycleScope.launch {
+                                    hideOverlay(true)
+                                    shareImage(transparent)
+                                }
+                            },
+                            shareURL = {
+                                lifecycleScope.launch {
+                                    hideOverlay(true)
+                                    shareURL()
+                                }
+                            }
+                        ) { action ->
                             toolbarActionSelected(action)
                         }
                     }
@@ -1970,11 +1916,7 @@ class MainActivity : AppCompatActivity(),
     }
 
     private fun isMenuOpen(): Boolean {
-        return if (featureFlags.composeSurfaceV5) {
-            composeDrawer?.state?.isOpen == true
-        } else {
-            drawerLayout.isDrawerOpen(GravityCompat.END)
-        }
+        return composeDrawer?.state?.isOpen == true
     }
 
     private suspend fun performComposeDrawerOperation(operation: suspend DrawerState.() -> Unit) {
@@ -2033,8 +1975,8 @@ class MainActivity : AppCompatActivity(),
                 onDismiss = {
                     viewModel.bottomSheetVisible.value = false
                 }
-            ) {
-                ToolScreenContent()
+            ) { prepareForInput ->
+                ToolScreenContent(prepareForInput)
             }
             if (viewModel.loadingVisible.value) {
                 LoadingScreen(safeAreaInsets = safeAreaInsets)
@@ -2068,17 +2010,25 @@ class MainActivity : AppCompatActivity(),
                     ),
                 contentAlignment = Alignment.BottomStart
             ) {
-                AndroidView(factory = { ctx ->
-                    val toolbar = LayoutInflater.from(ctx).inflate(R.layout.playback_toolbar, null) as FloatingToolbarLayout
-                    toolbar
-                }, update = { toolbar ->
-                    val content = toolbar.findViewById<LinearLayout>(R.id.playback_toolbar_content)
-                    val signature = actions to overflowItems
-                    if (content.tag != signature) {
-                        content.tag = signature
-                        populateToolbarContent(content, actions, overflowItems)
-                    }
-                }, modifier = Modifier.onSizeChanged { onHeightChanged(it.height) })
+                PlaybackControls(
+                    actions = actions,
+                    overflowItems = overflowItems,
+                    onAction = { action ->
+                        when (action) {
+                            is InstantAction -> onInstantActionSelected(action.action)
+                            is ContinuousAction -> {
+                                onContinuousActionDown(action.action)
+                                onContinuousActionUp(action.action)
+                            }
+                            is CustomAction -> onCustomAction(action.type)
+                        }
+                    },
+                    onContinuousActionDown = ::onContinuousActionDown,
+                    onContinuousActionUp = ::onContinuousActionUp,
+                    onClose = ::hideToolbar,
+                    modifier = Modifier.onSizeChanged { onHeightChanged(it.height) },
+                    enabled = visibilityTransition.targetState
+                )
             }
         }
     }
@@ -2111,11 +2061,15 @@ class MainActivity : AppCompatActivity(),
 
         if (currentState.value >= AppStatusReporter.State.EXTERNAL_LOADING_SUCCESS.value) {
             CelestiaScreen(
+                controlViewVisible = this@MainActivity.viewModel.controlViewVisible.value,
+                onControlViewVisibilityChanged = { visible ->
+                    this@MainActivity.viewModel.controlViewVisible.value = visible
+                },
                 safeAreaInsets = safeAreaInsets,
                 rendererSafeAreaInsets = rendererSafeAreaInsets,
                 pathToLoad = celestiaDataDirPath,
                 cfgToLoad = celestiaConfigFilePath,
-                addonDirsToLoad = addonPaths,
+                addonDirsToLoad = addonPaths + extraHookPaths,
                 languageOverride = language,
                 frameRateOptionEvents = frameRateOptionEvents,
                 reapplyContentScaleEvents = reapplyContentScaleEvents,
@@ -2149,9 +2103,10 @@ class MainActivity : AppCompatActivity(),
     }
 
     @Composable
-    private fun ToolScreenContent() {
+    private fun ToolScreenContent(prepareForInput: suspend () -> Boolean) {
         ToolScreen(
             backStack = viewModel.backStack,
+            prepareForInput = prepareForInput,
             linkClicked = { link, localizable ->
                 openLink(link, localizable)
             },
@@ -2218,84 +2173,8 @@ class MainActivity : AppCompatActivity(),
         viewModel.toolbarVisible.value = true
     }
 
-    private fun populateToolbarContent(contentView: LinearLayout, actions: List<BottomControlAction>, overflowItems: List<OverflowItem>) {
-        contentView.removeAllViews()
-        val inflater = LayoutInflater.from(contentView.context)
-        val weakSelf = WeakReference(this)
-        for (action in actions) {
-            val button = inflater.inflate(R.layout.floating_toolbar_button, contentView, false) as MaterialButton
-            contentView.addView(button)
-            button.icon = ContextCompat.getDrawable(this, action.imageID ?: 0)
-            button.contentDescription = action.contentDescription
-            button.setOnClickListener(null)
-            button.setOnTouchListener(null)
-            when (action) {
-                is InstantAction -> {
-                    button.setOnClickListener {
-                        weakSelf.get()?.onInstantActionSelected(action.action)
-                    }
-                }
-
-                is ContinuousAction -> {
-                    @SuppressLint("ClickableViewAccessibility")
-                    button.setOnTouchListener { view, event ->
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> {
-                                weakSelf.get()?.onContinuousActionDown(action.action)
-                            }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                weakSelf.get()?.onContinuousActionUp(action.action)
-                            }
-                        }
-                        return@setOnTouchListener view.onTouchEvent(event)
-                    }
-                }
-
-                is CustomAction -> {
-                    button.setOnClickListener {
-                        weakSelf.get()?.onCustomAction(action.type)
-                    }
-                }
-            }
-        }
-
-        val overflowButton = inflater.inflate(R.layout.floating_toolbar_button, contentView, false) as MaterialButton
-        overflowButton.icon = ContextCompat.getDrawable(this, R.drawable.bottom_toolbar_overflow)
-        overflowButton.contentDescription = CelestiaString("More actions", "Button to show more actions to in the bottom toolbar")
-        overflowButton.setOnTouchListener(null)
-        overflowButton.setOnClickListener {
-            val popup = PopupMenu(it.context, it)
-            for (i in overflowItems.indices) {
-                val action = overflowItems[i]
-                popup.menu.add(Menu.NONE, i, Menu.NONE, action.title)
-            }
-            popup.menu.add(Menu.NONE, overflowItems.size, Menu.NONE, CelestiaString("Close", ""))
-            popup.setOnMenuItemClickListener { menuItem ->
-                val self = weakSelf.get() ?: return@setOnMenuItemClickListener true
-                if (menuItem.itemId >= overflowItems.size) {
-                    self.hideToolbar()
-                } else {
-                    when (val action = overflowItems[menuItem.itemId].action) {
-                        is InstantAction -> {
-                            self.onInstantActionSelected(action.action)
-                        }
-                        is ContinuousAction -> {
-                            self.onContinuousActionDown(action.action)
-                            self.onContinuousActionUp(action.action)
-                        }
-                        is CustomAction -> {
-                            self.onCustomAction(action.type)
-                        }
-                    }
-                }
-                return@setOnMenuItemClickListener true
-            }
-            popup.show()
-        }
-        contentView.addView(overflowButton)
-    }
-
     private fun updateGyroscope(isEnabled: Boolean) {
+        if (!::sensorManager.isInitialized) return
         if (isEnabled) {
             if (!isGyroscopeActive) {
                 sensorManager.registerListener(this, gyroscope, SensorManager.SENSOR_DELAY_GAME)
@@ -2355,6 +2234,8 @@ class MainActivity : AppCompatActivity(),
 
     companion object {
         private const val BOTTOM_CONTROL_ANIMATION_DURATION_MILLIS = 200
+        private const val MAX_CONTEXT_MENU_DEPTH = 2
+        private const val MAX_CONTEXT_MENU_BROWSER_ITEMS = 100
         private const val GROUP_ACTION = 0
         private const val GROUP_ALT_SURFACE_TOP = 1
         private const val GROUP_ALT_SURFACE = 2
@@ -2368,7 +2249,11 @@ class MainActivity : AppCompatActivity(),
         private const val GROUP_REFERENCE_VECTOR_TOP = 11
         private const val GROUP_REFERENCE_VECTOR = 12
 
-        private const val CURRENT_DATA_VERSION = "181"
+        private const val CURRENT_DATA_VERSION = "219"
+        // 219: 27.1.0 Localization and data update (85134337e37480251055615bc1a3ead763c64312)
+        // 203: 26.12.0 Localization and data update (29b6d4bd6ac4792deffeada5444625a0a9de11df)
+        // 194: 26.11.0 Localization and data update (457e4eebf1b37ca428d5719178c49408fb3282bf)
+        // 183: 26.10.0 Data update (60316cf1c7df289b44b3c99711913bdbf1daea2e)
         // 181: 26.9.0 Localization update data update (62de0d22bae6428d06a900fd3e045fa8d2b969ad)
         // 177: 26.8.1 Localization update data update (94ae7673d7dd615acc3dbc483f2a7304099b2ad8)
         // 172: 26.8.0 Localization update data update (2e3b0b9d543c703fe75ad908625b968e39c2fb05)
@@ -2460,6 +2345,7 @@ class MainActivity : AppCompatActivity(),
         private var language: String = "en"
         private var addonPaths: List<String> = listOf()
         private var extraScriptPaths: List<String> = listOf()
+        private var extraHookPaths: List<String> = listOf()
         private var ignoredDisplayIds = hashSetOf<Int>()
         private var getDisplayTypeMethod: Method? = null
 

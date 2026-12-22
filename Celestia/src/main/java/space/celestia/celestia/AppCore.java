@@ -10,16 +10,20 @@
 package space.celestia.celestia;
 
 import android.graphics.PointF;
+import android.graphics.Typeface;
+import android.os.Build;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.text.DateFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class AppCore {
     public static final int MOUSE_BUTTON_LEFT       = 0x01;
@@ -28,6 +32,11 @@ public class AppCore {
     public static final int SHIFT_KEY               = 0x08;
     public static final int CONTROL_KEY             = 0x10;
     public static final int TOUCH                   = 0x40;
+
+    public static final int INTERACTION_BEGIN  = 0;
+    public static final int INTERACTION_UPDATE = 1;
+    public static final int INTERACTION_END    = 2;
+    public static final int INTERACTION_CANCEL = 3;
 
     public static final int JOYSTICK_AXIS_X         = 0;
     public static final int JOYSTICK_AXIS_Y         = 1;
@@ -52,6 +61,10 @@ public class AppCore {
     public static final int SYSTEM_ACCESS_GRANTED   = 1;
     public static final int SYSTEM_ACCESS_DENIED    = 2;
 
+    public static final int SCRIPT_RUN_MODE_REPLACE    = 0;
+    public static final int SCRIPT_RUN_MODE_CONCURRENT = 1;
+    public static final int SCRIPT_RUN_MODE_DEFAULT    = 2;
+
     public static final int TEXT_ENTER_MODE_NORMAL          = 0x00;
     public static final int TEXT_ENTER_MODE_AUTO_COMPLETE   = 0x01;
     public static final int TEXT_ENTER_MODE_PASS_TO_SCRIPT  = 0x02;
@@ -69,15 +82,16 @@ public class AppCore {
     }
 
     public interface SystemAccessHandler {
-        int requestSystemAccess();
+        int requestSystemAccess(@NonNull String scriptPath);
     }
 
     protected final long pointer;
     private boolean initialized;
     private Simulation simulation;
     private ContextMenuHandler contextMenuHandler;
+    private PointF contextMenuAnchor;
     private FatalErrorHandler fatalErrorHandler;
-    private SystemAccessHandler systemAccessHandler;
+    private final AtomicReference<SystemAccessHandler> systemAccessHandler = new AtomicReference<>();
 
     public boolean isInitialized() {
         return initialized;
@@ -90,15 +104,28 @@ public class AppCore {
         this.contextMenuHandler = null;
         c_setContextMenuHandler(pointer);
         c_setFatalErrorHandler(pointer);
-        c_setSystemAccessHandler(pointer);
+        c_setScriptHandlers(pointer);
     }
 
-    public boolean startRenderer(boolean srgbRendering, int shadowMapSize) {
-        return c_startRenderer(pointer, srgbRendering, shadowMapSize);
+    public boolean startRenderer(int shadowMapSize, int samples, boolean systemFonts) {
+        // AFontMatcher requires the Java system font registry to be initialized.
+        if (systemFonts && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Typeface.DEFAULT == null) {
+            Log.e(TAG, "Android system typeface initialization failed");
+            return false;
+        }
+        return c_startRenderer(pointer, shadowMapSize, samples, systemFonts);
     }
 
     public boolean startSimulation(@Nullable String configFileName, @Nullable String[] extraDirectories, @Nullable ProgressWatcher watcher) {
-        initialized = c_startSimulation(pointer, configFileName, extraDirectories, watcher);
+        return startSimulation(configFileName, extraDirectories, null, watcher);
+    }
+
+    public boolean startSimulation(@Nullable String configFileName, @Nullable String[] extraDirectories, @Nullable String[] luaHooks, @Nullable ProgressWatcher watcher) {
+        return startSimulation(configFileName, extraDirectories, luaHooks, false, watcher);
+    }
+
+    public boolean startSimulation(@Nullable String configFileName, @Nullable String[] extraDirectories, @Nullable String[] luaHooks, boolean meshLod, @Nullable ProgressWatcher watcher) {
+        initialized = c_startSimulation(pointer, configFileName, extraDirectories, luaHooks, meshLod, watcher);
         return initialized;
     }
 
@@ -138,12 +165,44 @@ public class AppCore {
         fatalErrorHandler = handler;
     }
 
-    public void setSystemAccessHandler(@Nullable SystemAccessHandler handler) {
-        systemAccessHandler = handler;
+    public void setSystemAccessHandler(@NonNull SystemAccessHandler handler) {
+        systemAccessHandler.set(handler);
+    }
+
+    public void clearSystemAccessHandler(@NonNull SystemAccessHandler handler) {
+        systemAccessHandler.compareAndSet(handler, null);
+    }
+
+    public interface TextRequestHandler {
+        void show(@NonNull CelxTextRequest request);
+        void dismiss(@NonNull CelxTextRequest request);
+    }
+
+    private final AtomicReference<TextRequestHandler> textRequestHandler = new AtomicReference<>();
+
+    public void setTextRequestHandler(@NonNull TextRequestHandler handler) {
+        textRequestHandler.set(handler);
+    }
+
+    public void clearTextRequestHandler(@NonNull TextRequestHandler handler) {
+        textRequestHandler.compareAndSet(handler, null);
+    }
+
+    private CelxTextRequest onTextRequested(byte[] path, byte[] title, byte[] message,
+                                            byte[] placeholder, byte[] initial) {
+        TextRequestHandler handler = textRequestHandler.get();
+        if (handler == null) return null;
+        CelxTextRequest request = new CelxTextRequest(handler, path, title, message, placeholder, initial);
+        handler.show(request);
+        return request;
     }
 
     private void onRequestContextMenu(float x, float y, Selection selection) {
-        if (contextMenuHandler != null)
+        if (contextMenuHandler == null) return;
+        PointF anchor = contextMenuAnchor;
+        if (anchor != null)
+            contextMenuHandler.requestContextMenu(anchor.x, anchor.y, selection);
+        else
             contextMenuHandler.requestContextMenu(x, y, selection);
     }
 
@@ -152,9 +211,10 @@ public class AppCore {
             fatalErrorHandler.fatalError(message);
     }
 
-    private int onSystemAccessRequested() {
-        if (systemAccessHandler != null)
-            return systemAccessHandler.requestSystemAccess();
+    private int onSystemAccessRequested(byte[] scriptPath) {
+        SystemAccessHandler handler = systemAccessHandler.get();
+        if (handler != null)
+            return handler.requestSystemAccess(new String(scriptPath, StandardCharsets.UTF_8));
         return SYSTEM_ACCESS_UNKNOWN;
     }
 
@@ -187,7 +247,31 @@ public class AppCore {
     }
 
     public void mouseButtonUp(int buttons, @NonNull PointF point, int modifiers) {
-        c_mouseButtonUp(pointer, buttons, point.x, point.y, modifiers);
+        mouseButtonUp(buttons, point, modifiers, point);
+    }
+
+    public void mouseButtonUp(int buttons, @NonNull PointF point, int modifiers, @NonNull PointF viewPoint) {
+        // The core requests a context menu synchronously during mouseButtonUp.
+        PointF previous = contextMenuAnchor;
+        contextMenuAnchor = viewPoint;
+        try {
+            c_mouseButtonUp(pointer, buttons, point.x, point.y, modifiers);
+        } finally {
+            contextMenuAnchor = previous;
+        }
+    }
+
+    public void mouseButtonCancel(int buttons, @NonNull PointF point, int modifiers) {
+        c_mouseButtonCancel(pointer, buttons, point.x, point.y, modifiers);
+    }
+
+    public void interactionUpdate(int phase, double timestamp) {
+        interactionUpdate(phase, timestamp, 0.0);
+    }
+
+    // inputAge includes queue delay; timestamp and age must use the input's monotonic clock.
+    public void interactionUpdate(int phase, double timestamp, double inputAge) {
+        c_interactionUpdate(pointer, phase, timestamp, inputAge);
     }
 
     public void mouseButtonDown(int buttons, @NonNull PointF point, int modifiers) {
@@ -200,6 +284,22 @@ public class AppCore {
 
     public void mouseWheel(float motion, int modifiers) {
         c_mouseWheel(pointer, motion, modifiers);
+    }
+
+    public boolean hasLuaTouchRegionAt(@NonNull PointF point) {
+        return c_hasLuaTouchRegionAt(pointer, point.x, point.y);
+    }
+
+    public boolean touchDown(int id, @NonNull PointF point) {
+        return c_touchDown(pointer, id, point.x, point.y);
+    }
+
+    public boolean touchMove(int id, @NonNull PointF point) {
+        return c_touchMove(pointer, id, point.x, point.y);
+    }
+
+    public boolean touchUp(int id, @NonNull PointF point, boolean cancelled) {
+        return c_touchUp(pointer, id, point.x, point.y, cancelled);
     }
 
     public void keyUp(int input) {
@@ -238,7 +338,16 @@ public class AppCore {
         c_pinchUpdate(pointer, focus.x, focus.y, scale, zoomFOV);
     }
 
-    public void runScript(@NonNull String scriptPath) { c_runScript(pointer, scriptPath); }
+    public void rotateUpdate(@NonNull PointF focus, float rotation, boolean orbit) {
+        c_rotateUpdate(pointer, focus.x, focus.y, rotation, orbit);
+    }
+
+    public void panUpdate(@NonNull PointF focus, @NonNull PointF offset, boolean orbit, boolean begin) {
+        c_panUpdate(pointer, focus.x, focus.y, offset.x, offset.y, orbit, begin);
+    }
+
+    public void runScript(@NonNull String scriptPath) { runScript(scriptPath, SCRIPT_RUN_MODE_DEFAULT); }
+    public void runScript(@NonNull String scriptPath, int mode) { c_runScript(pointer, scriptPath, mode); }
     public void runDemo() { c_runDemo(pointer); }
     public @NonNull String getCurrentURL() { return c_getCurrentURL(pointer); }
     public void goToURL(@NonNull String url) { c_goToURL(pointer, url); }
@@ -257,6 +366,10 @@ public class AppCore {
 
     public void setPickTolerance(float pickTolerance) {
         c_setPickTolerance(pointer, pickTolerance);
+    }
+
+    public static int apiVersion() {
+        return c_apiVersion();
     }
 
     public static boolean initGL() {
@@ -294,10 +407,10 @@ public class AppCore {
     // C function
     private native void c_setContextMenuHandler(long ptr);
     private native void c_setFatalErrorHandler(long ptr);
-    private native void c_setSystemAccessHandler(long ptr);
+    private native void c_setScriptHandlers(long ptr);
     private static native long c_init();
-    private static native boolean c_startRenderer(long ptr, boolean srgbRendering, int shadowMapSize);
-    private static native boolean c_startSimulation(long ptr, String configFileName, String[] extraDirectories, ProgressWatcher watcher);
+    private static native boolean c_startRenderer(long ptr, int shadowMapSize, int samples, boolean systemFonts);
+    private static native boolean c_startSimulation(long ptr, String configFileName, String[] extraDirectories, String[] luaHooks, boolean meshLod, ProgressWatcher watcher);
     private static native void c_start(long ptr);
     private static native void c_start(long ptr, double secondsSinceEpoch);
     private static native void c_draw(long ptr);
@@ -317,9 +430,15 @@ public class AppCore {
     private static native int c_getTextEnterMode(long ptr);
 
     private static native void c_mouseButtonUp(long ptr, int buttons, float x, float y, int modifiers);
+    private static native void c_mouseButtonCancel(long ptr, int buttons, float x, float y, int modifiers);
+    private static native void c_interactionUpdate(long ptr, int phase, double timestamp, double inputAge);
     private static native void c_mouseButtonDown(long ptr, int buttons, float x, float y, int modifiers);
     private static native void c_mouseMove(long ptr, int buttons, float x, float y, int modifiers);
     private static native void c_mouseWheel(long ptr, float motion, int modifiers);
+    private static native boolean c_hasLuaTouchRegionAt(long ptr, float x, float y);
+    private static native boolean c_touchDown(long ptr, int id, float x, float y);
+    private static native boolean c_touchMove(long ptr, int id, float x, float y);
+    private static native boolean c_touchUp(long ptr, int id, float x, float y, boolean cancelled);
     private static native void c_keyUpWithModifiers(long ptr, int input, int key, int modifiers);
     private static native void c_keyDownWithModifers(long ptr, int input, int key, int modifiers);
     private static native void c_keyUp(long ptr, int input);
@@ -329,7 +448,9 @@ public class AppCore {
     private static native void c_joystickButtonUp(long ptr, int button);
     private static native void c_joystickAxis(long ptr, int axis, float amount);
     private static native void c_pinchUpdate(long ptr, float focusX, float focusY, float scale, boolean zoomFOV);
-    private static native void c_runScript(long ptr, String path);
+    private static native void c_rotateUpdate(long ptr, float focusX, float focusY, float rotation, boolean orbit);
+    private static native void c_panUpdate(long ptr, float focusX, float focusY, float dx, float dy, boolean orbit, boolean begin);
+    private static native void c_runScript(long ptr, String path, int mode);
     private static native void c_runDemo(long ptr);
     private static native String c_getCurrentURL(long ptr);
     private static native void c_goToURL(long ptr, String url);
@@ -340,6 +461,7 @@ public class AppCore {
 
     private static native void c_setPickTolerance(long ptr, float pickTolerance);
 
+    private static native int c_apiVersion();
     private static native boolean c_initGL();
     private static native void c_chdir(String path);
 
@@ -943,10 +1065,44 @@ public class AppCore {
     private static native void c_setStarExposure(long pointer, float starExposure);
     private static native float c_getStarExposure(long pointer);
 
+    public void setExposureMode(int mode) { c_setExposureMode(pointer, mode); }
+    public int getExposureMode() { return c_getExposureMode(pointer); }
+    private static native void c_setExposureMode(long pointer, int mode);
+    private static native int c_getExposureMode(long pointer);
+
+    public void setBloomStrength(double strength) { c_setBloomStrength(pointer, (float)strength); }
+    public double getBloomStrength() { return c_getBloomStrength(pointer); }
+    private static native void c_setBloomStrength(long pointer, float strength);
+    private static native float c_getBloomStrength(long pointer);
+
+    public void setCameraExposureEV(double ev) { c_setCameraExposureEV(pointer, (float)ev); }
+    public double getCameraExposureEV() { return c_getCameraExposureEV(pointer); }
+    private static native void c_setCameraExposureEV(long pointer, float ev);
+    private static native float c_getCameraExposureEV(long pointer);
+
+    public void setAutoExposureCompensation(double ev) { c_setAutoExposureCompensation(pointer, (float)ev); }
+    public double getAutoExposureCompensation() { return c_getAutoExposureCompensation(pointer); }
+    private static native void c_setAutoExposureCompensation(long pointer, float ev);
+    private static native float c_getAutoExposureCompensation(long pointer);
+
+    public void setAutoExposureMeteringRate(int hz) { c_setAutoExposureMeteringRate(pointer, hz); }
+    public int getAutoExposureMeteringRate() { return c_getAutoExposureMeteringRate(pointer); }
+    private static native void c_setAutoExposureMeteringRate(long pointer, int hz);
+    private static native int c_getAutoExposureMeteringRate(long pointer);
+
     public void setToneMapping(int toneMapping) { c_setToneMapping(pointer, toneMapping); }
     public int getToneMapping() { return c_getToneMapping(pointer); }
     private static native void c_setToneMapping(long pointer, int toneMapping);
     private static native int c_getToneMapping(long pointer);
+
+    /**
+     * Call on the core thread after renderer initialization. Applied on the next draw;
+     * enabled requests 4 samples, disabled requests 1, subject to hardware limits.
+     */
+    public void setSceneMSAA(boolean enabled) { c_setSceneMSAA(pointer, enabled); }
+    public boolean getSceneMSAA() { return c_getSceneMSAA(pointer); }
+    private static native void c_setSceneMSAA(long pointer, boolean enabled);
+    private static native boolean c_getSceneMSAA(long pointer);
 
     public void setExposure(double exposure) { c_setExposure(pointer, (float)exposure); }
     public double getExposure() { return c_getExposure(pointer); }
@@ -985,6 +1141,11 @@ public class AppCore {
     private static native void c_setScriptSystemAccessPolicy(long pointer, int scriptSystemAccessPolicy);
     private static native int c_getScriptSystemAccessPolicy(long pointer);
 
+    public void setScriptRunMode(int scriptRunMode) { c_setScriptRunMode(pointer, scriptRunMode); }
+    public int getScriptRunMode() { return c_getScriptRunMode(pointer); }
+    private static native void c_setScriptRunMode(long pointer, int scriptRunMode);
+    private static native int c_getScriptRunMode(long pointer);
+
     public void setLayoutDirection(int layoutDirection) { c_setLayoutDirection(pointer, layoutDirection); }
     public int getLayoutDirection() { return c_getLayoutDirection(pointer); }
 
@@ -1009,14 +1170,6 @@ public class AppCore {
     public double getFaintestVisible() { return c_getFaintestVisible(pointer); }
     private static native void c_setFaintestVisible(long pointer, double faintestVisible);
     private static native double c_getFaintestVisible(long pointer);
-
-    
-    public void simulateOptics(float mag, float dia) { c_simulateOptics(pointer, mag, dia); }
-    public void stopSimulatingOptics() { c_stopSimulatingOptics(pointer); }
-    public boolean isSimulatingOptics() { return c_isSimulatingOptics(pointer); }
-    private static native void c_simulateOptics(long pointer, float mag, float dia);
-    private static native void c_stopSimulatingOptics(long pointer);
-    private static native boolean c_isSimulatingOptics(long pointer);
 
     public void setGalaxyBrightness(double galaxyBrightness) { c_setGalaxyBrightness(pointer, galaxyBrightness); }
     public double getGalaxyBrightness() { return c_getGalaxyBrightness(pointer); }
@@ -1063,6 +1216,11 @@ public class AppCore {
     public void setEnableRayBasedDragging(boolean value) { c_setEnableRayBasedDragging(pointer, value); }
     private static native void c_setEnableRayBasedDragging(long pointer, boolean value);
     private native boolean c_getEnableRayBasedDragging(long pointer);
+
+    public boolean getEnableInteractionInertia() { return c_getEnableInteractionInertia(pointer); }
+    public void setEnableInteractionInertia(boolean value) { c_setEnableInteractionInertia(pointer, value); }
+    private static native void c_setEnableInteractionInertia(long pointer, boolean value);
+    private native boolean c_getEnableInteractionInertia(long pointer);
 
     public boolean getEnableFocusZooming() { return c_getEnableFocusZooming(pointer); }
     public void setEnableFocusZooming(boolean value) { c_setEnableFocusZooming(pointer, value); }

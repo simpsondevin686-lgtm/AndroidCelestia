@@ -1,12 +1,14 @@
 package space.celestia.celestiaui.resource
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
+import android.util.Log
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -45,6 +47,7 @@ import space.celestia.celestiafoundation.resource.model.ResourceItem
 import space.celestia.celestiaui.compose.EmptyHint
 import space.celestia.celestiaui.resource.viewmodel.WebPageViewModel
 import space.celestia.celestiaui.utils.CelestiaString
+import space.celestia.celestiaui.utils.URLHelper
 import java.io.File
 
 sealed class WebError: Parcelable {
@@ -61,9 +64,11 @@ fun WebPage(
     matchingQueryKeys: List<String> = listOf(),
     contextDirectory: File? = null,
     filterURL: Boolean = false,
+    preserveHistory: Boolean = false,
     fallbackContent: (@Composable (Modifier, PaddingValues) -> Unit)? = null,
     paddingValues: PaddingValues,
     titleChanged: ((String) -> Unit)? = null,
+    pageInfoChanged: ((CelestiaJavascriptInterface.SendACKContext?) -> Unit)? = null,
     canGoBackChanged: ((Boolean) -> Unit)? = null,
     goBackRequest: ((() -> Unit) -> Unit)? = null,
     openAddon: ((ResourceItem) -> Unit)? = null,
@@ -76,7 +81,7 @@ fun WebPage(
 ) {
     val viewModel: WebPageViewModel = hiltViewModel()
     var error by rememberSaveable { mutableStateOf<WebError?>(null) }
-    var initialLoadingFinished by rememberSaveable { mutableStateOf(false) }
+    var initialLoadingFinished by remember { mutableStateOf(false) }
     when (error) {
         is WebError.NotAvailable -> {
             Box(modifier = modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
@@ -99,8 +104,10 @@ fun WebPage(
                     matchingQueryKeys = matchingQueryKeys,
                     contextDirectory = contextDirectory,
                     filterURL = filterURL,
+                    preserveHistory = preserveHistory,
                     paddingValues = paddingValues,
                     titleChanged = titleChanged,
+                    pageInfoChanged = pageInfoChanged,
                     canGoBackChanged = canGoBackChanged,
                     goBackRequest = goBackRequest,
                     openAddon = openAddon,
@@ -111,7 +118,11 @@ fun WebPage(
                     openSubscriptionPage = openSubscriptionPage,
                     externalLinkClicked = externalLinkClicked,
                     viewModel = viewModel,
-                    onError = { error = it },
+                    onError = {
+                        error = it
+                        pageInfoChanged?.invoke(null)
+                        canGoBackChanged?.invoke(false)
+                    },
                     onInitialLoadingFinished = { initialLoadingFinished = true }
                 )
                 if (!initialLoadingFinished) {
@@ -131,8 +142,10 @@ private fun ComposeWebView(
     matchingQueryKeys: List<String>,
     contextDirectory: File?,
     filterURL: Boolean,
+    preserveHistory: Boolean,
     paddingValues: PaddingValues,
     titleChanged: ((String) -> Unit)?,
+    pageInfoChanged: ((CelestiaJavascriptInterface.SendACKContext?) -> Unit)?,
     canGoBackChanged: ((Boolean) -> Unit)?,
     goBackRequest: ((() -> Unit) -> Unit)?,
     openAddon: ((ResourceItem) -> Unit)?,
@@ -149,8 +162,8 @@ private fun ComposeWebView(
     val coroutineScope = rememberCoroutineScope()
     val canGoBackState = remember { mutableStateOf(false) }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
-    var savedWebViewState by rememberSaveable { mutableStateOf<Bundle?>(null) }
     val currentTitleChanged = rememberUpdatedState(titleChanged)
+    val currentPageInfoChanged = rememberUpdatedState(pageInfoChanged)
     val currentCanGoBackChanged = rememberUpdatedState(canGoBackChanged)
     val currentOpenAddon = rememberUpdatedState(openAddon)
     val currentRunScript = rememberUpdatedState(runScript)
@@ -165,8 +178,7 @@ private fun ComposeWebView(
     }
 
     SideEffect {
-        val ref = webViewRef.value
-        goBackRequest?.invoke { ref?.goBack() }
+        goBackRequest?.invoke { webViewRef.value?.goBack() }
     }
 
     val messageHandler = remember {
@@ -177,8 +189,11 @@ private fun ComposeWebView(
             override fun shareURL(title: String, url: String) {
                 currentShareURL.value.invoke(title, url)
             }
-            override fun receivedACK(id: String) {
-                currentReceivedACK.value.invoke(id)
+            override fun receivedACK(context: CelestiaJavascriptInterface.SendACKContext) {
+                coroutineScope.launch {
+                    currentPageInfoChanged.value?.invoke(context)
+                    currentReceivedACK.value.invoke(context.id)
+                }
             }
             override fun openAddonNext(id: String) {
                 val lang = AppCore.getLanguage()
@@ -226,6 +241,11 @@ private fun ComposeWebView(
                 val defaultUri = uri
 
                 webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        currentPageInfoChanged.value?.invoke(null)
+                    }
+
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?) =
                         shouldOverrideUrl(request?.url.toString())
 
@@ -292,24 +312,40 @@ private fun ComposeWebView(
                 }
 
                 webViewRef.value = this
-                val saved = savedWebViewState
-                if (saved != null) {
-                    restoreState(saved)
+                val saved = if (preserveHistory) viewModel.savedWebViewState else null
+                if (preserveHistory) viewModel.savedWebViewState = null
+                if (saved != null && restoreState(saved) != null) {
                     canGoBackState.value = canGoBack()
                     currentCanGoBackChanged.value?.invoke(canGoBack())
                     currentTitleChanged.value?.invoke(title ?: "")
                 } else {
-                    loadUrl(uri.toString())
+                    if (saved != null) {
+                        Log.w("WebPage", "Failed to restore add-on browsing history; reloading the page.")
+                    }
+                    coroutineScope.launch {
+                        val requestUri = URLHelper.withDistribution(uri, viewModel.platform)
+                        if (webViewRef.value === webView) loadUrl(requestUri.toString())
+                    }
                 }
             }
         },
         modifier = Modifier.fillMaxSize().padding(paddingValues),
-        onRelease = {
-            webViewRef.value?.let { wv ->
-                savedWebViewState = Bundle().also { wv.saveState(it) }
-                wv.destroy()
-            }
+        onRelease = { view ->
             webViewRef.value = null
+            canGoBackState.value = false
+            currentCanGoBackChanged.value?.invoke(false)
+            if (view is WebView) {
+                if (preserveHistory) {
+                    val saved = Bundle()
+                    if (view.saveState(saved) != null) {
+                        viewModel.savedWebViewState = saved
+                    } else {
+                        Log.w("WebPage", "Failed to save add-on browsing history.")
+                        viewModel.savedWebViewState = null
+                    }
+                }
+                view.destroy()
+            }
         }
     )
 }

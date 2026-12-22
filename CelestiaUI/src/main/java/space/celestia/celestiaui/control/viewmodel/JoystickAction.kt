@@ -61,10 +61,10 @@ sealed class JoystickAction {
                         if (up) appCore.keyUp(30) else appCore.keyDown(30)
                     }
                     RollLeft -> {
-                        if (up) appCore.keyUp(31) else appCore.keyDown(31)
+                        if (up) appCore.joystickButtonUp(KeyEvent.KEYCODE_BUTTON_L2) else appCore.joystickButtonDown(KeyEvent.KEYCODE_BUTTON_L2)
                     }
                     RollRight -> {
-                        if (up) appCore.keyUp(33) else appCore.keyDown(33)
+                        if (up) appCore.joystickButtonUp(KeyEvent.KEYCODE_BUTTON_R2) else appCore.joystickButtonDown(KeyEvent.KEYCODE_BUTTON_R2)
                     }
                     TapCenter -> {
                         val width = appCore.width
@@ -82,6 +82,7 @@ sealed class JoystickAction {
             }
         }
         data object ShowMenu: Key(15)
+        data object Default: Key(16)
     }
 
     companion object {
@@ -103,6 +104,7 @@ sealed class JoystickAction {
                 13 -> Key.Celestia.RollLeft
                 14 -> Key.Celestia.RollRight
                 15 -> Key.ShowMenu
+                16 -> Key.Default
                 else -> default
             }
         }

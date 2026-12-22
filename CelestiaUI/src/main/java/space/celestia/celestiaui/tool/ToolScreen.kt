@@ -6,14 +6,21 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavEntry
@@ -22,6 +29,7 @@ import androidx.navigation3.ui.NavDisplay
 import space.celestia.celestia.AppCore
 import space.celestia.celestiaui.browser.Browser
 import space.celestia.celestiaui.browser.SubsystemBrowser
+import space.celestia.celestiaui.compose.SheetTopAppBar
 import space.celestia.celestiaui.compose.contentWindowInsetsIgnoringVisibility
 import space.celestia.celestiaui.control.CameraControlContainer
 import space.celestia.celestiaui.eventfinder.EventFinder
@@ -31,10 +39,11 @@ import space.celestia.celestiaui.favorite.FavoriteScriptItem
 import space.celestia.celestiaui.favorite.MutableFavoriteBaseItem
 import space.celestia.celestiaui.help.NewHelpScreen
 import space.celestia.celestiaui.info.InfoScreen
+import space.celestia.celestiaui.info.viewmodel.InfoViewModel
 import space.celestia.celestiaui.resource.AddonDownload
 import space.celestia.celestiaui.resource.AddonManagerScreen
 import space.celestia.celestiaui.resource.SingleAddonScreen
-import space.celestia.celestiaui.resource.WebPage
+import space.celestia.celestiaui.resource.GuideScreen
 import space.celestia.celestiaui.resource.WebScreen
 import space.celestia.celestiaui.search.SearchScreen
 import space.celestia.celestiaui.settings.Settings
@@ -45,9 +54,11 @@ import space.celestia.celestiaui.tool.viewmodel.ToolPage
 import space.celestia.celestiaui.tool.viewmodel.ToolViewModel
 import java.io.File
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ToolScreen(
     backStack: List<ToolPage>,
+    prepareForInput: suspend () -> Boolean,
     linkClicked: (String, Boolean) -> Unit,
     providePreferredDisplay: () -> Display?,
     refreshRateChanged: (Int) -> Unit,
@@ -136,7 +147,21 @@ fun ToolScreen(
                 )
             }
             is ToolPage.Info -> NavEntry(entry) {
-                Scaffold(contentWindowInsets = ScaffoldDefaults.contentWindowInsetsIgnoringVisibility.only(WindowInsetsSides.Bottom)) { paddingValues ->
+                val infoViewModel: InfoViewModel = hiltViewModel()
+                val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
+                Scaffold(
+                    topBar = {
+                        SheetTopAppBar(
+                            title = {
+                                Text(infoViewModel.appCore.simulation.universe.getNameForSelection(entry.selection))
+                            },
+                            scrollBehavior = scrollBehavior,
+                            windowInsets = WindowInsets()
+                        )
+                    },
+                    contentWindowInsets = ScaffoldDefaults.contentWindowInsetsIgnoringVisibility.only(WindowInsetsSides.Bottom),
+                    modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+                ) { paddingValues ->
                     InfoScreen(
                         selection = entry.selection,
                         linkClicked = {
@@ -157,7 +182,7 @@ fun ToolScreen(
                                 backStack.add(ToolPage.RelatedAddons(it))
                             }
                         },
-                        showTitle = true,
+                        showTitle = false,
                         paddingValues = paddingValues
                     )
                 }
@@ -177,6 +202,7 @@ fun ToolScreen(
             }
             is ToolPage.Search -> NavEntry(entry) {
                 SearchScreen(
+                    prepareForInput = prepareForInput,
                     linkClicked = {
                         linkClicked(it, false)
                     },
@@ -212,20 +238,15 @@ fun ToolScreen(
             }
             is ToolPage.Article -> NavEntry(entry) {
                 val uri by remember { mutableStateOf(URLHelper.buildInAppGuideURI(id = entry.id, language = AppCore.getLanguage(), platform = viewModel.platform, purchaseManager = viewModel.purchaseManager)) }
-                Scaffold(contentWindowInsets = ScaffoldDefaults.contentWindowInsetsIgnoringVisibility.only(WindowInsetsSides.Bottom)) { paddingValues ->
-                    WebPage(
-                        uri = uri,
-                        filterURL = true,
-                        matchingQueryKeys = listOf("guide"),
-                        paddingValues = paddingValues,
-                        runScript = runScript,
-                        shareURL = shareURL,
-                        receivedACK = receivedACK,
-                        runDemo = runDemo,
-                        openSubscriptionPage = openSubscriptionPage,
-                        externalLinkClicked = externalLinkClicked,
-                    )
-                }
+                GuideScreen(
+                    uri = uri,
+                    runScript = runScript,
+                    shareURL = shareURL,
+                    receivedACK = receivedACK,
+                    runDemo = runDemo,
+                    openSubscriptionPage = openSubscriptionPage,
+                    externalLinkClicked = externalLinkClicked,
+                )
             }
             is ToolPage.TimeSettings -> NavEntry(entry) {
                 TimeSettingsContainer()

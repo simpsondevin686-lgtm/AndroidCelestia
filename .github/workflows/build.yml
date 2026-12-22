@@ -26,11 +26,41 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
-  DEPENDENCY_VERSION: '1.0.93'
-  CONTENT_COMMIT_HASH: '62de0d22bae6428d06a900fd3e045fa8d2b969ad'
+  DEPENDENCY_VERSION: '1.0.118'
+  CONTENT_COMMIT_HASH: '85134337e37480251055615bc1a3ead763c64312'
 
 jobs:
+  check-build:
+    name: Check whether to build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+    steps:
+      - name: Skip duplicate main pushes
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          SHOULD_BUILD=true
+          if [[ "$EVENT_NAME" == "push" && "$REF" == "refs/heads/main" ]]; then
+            DEVELOP_SHA=$(gh api "repos/$GH_REPO/git/ref/heads/develop" --jq '.object.sha')
+            if [[ "$SHA" == "$DEVELOP_SHA" ]]; then
+              SHOULD_BUILD=false
+              echo "Skipping build: main points to the same commit as develop."
+            fi
+          fi
+          echo "should_build=$SHOULD_BUILD" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: check-build
+    if: needs.check-build.outputs.should_build == 'true'
     name: 'Build ${{ matrix.name }}'
     runs-on: ubuntu-24.04
 
@@ -70,11 +100,12 @@ jobs:
           repository: celestiamobile/CelestiaLocalization
           path: CelestiaLocalization
           fetch-depth: 0
+
       - name: Install Dependencies
         run: sudo apt update && sudo apt install -y gettext gperf imagemagick wget
 
-      - name: Install Sentry-CLI
-        run: curl -sL https://sentry.io/get-cli/ | sh
+      - name: Install Sentry CLI
+        run: curl -fsSL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION=3.8.2 sh
 
       - name: Checkout Branch
         if: github.event_name != 'pull_request'
@@ -91,6 +122,9 @@ jobs:
           git checkout origin/${{ github.event.pull_request.base.ref }}
           cd ../CelestiaLocalization
           git checkout origin/${{ github.event.pull_request.base.ref }}
+
+      - name: Checkout cgltf
+        run: git -C Celestia submodule update --init -- thirdparty/cgltf
 
       - name: Checkout Content
         run: |
@@ -190,6 +224,31 @@ jobs:
         working-directory: '${{ github.workspace }}/AndroidCelestia'
         run: ./gradlew bundlePlayRelease -Dorg.gradle.jvmargs=-Xmx3072m
 
+      - name: Decode Keystore
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > $RUNNER_TEMP/celestia.jks
+
+      - name: Sign APK
+        if: matrix.outputFormat == 'apk'
+        run: |
+          APKSIGNER=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -1)
+          for APK in $(find $GITHUB_WORKSPACE/AndroidCelestia -name "*.apk"); do
+            $APKSIGNER sign \
+              --ks $RUNNER_TEMP/celestia.jks \
+              --ks-pass pass:${{ secrets.JARSIGNER_KEYSTORE_PASSWORD }} \
+              --ks-key-alias celestia \
+              --key-pass pass:${{ secrets.JARSIGNER_KEY_PASSWORD }} \
+              "$APK"
+          done
+
+      - name: Sign AAB
+        if: matrix.outputFormat == 'aab'
+        run: |
+          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+            -keystore $RUNNER_TEMP/celestia.jks \
+            -storepass ${{ secrets.JARSIGNER_KEYSTORE_PASSWORD }} \
+            -keypass ${{ secrets.JARSIGNER_KEY_PASSWORD }} \
+            $GITHUB_WORKSPACE/AndroidCelestia/app/build/outputs/bundle/playRelease/*.aab celestia
+
       - name: Remove Redundant AAB
         if: matrix.outputFormat == 'aab'
         run: rm -rf $GITHUB_WORKSPACE/AndroidCelestia/app/build/intermediates/intermediary_bundle/*
@@ -204,6 +263,43 @@ jobs:
         with:
           name: '${{ matrix.outputFormat }}'
           path: '${{ runner.temp }}/artifacts'
+          retention-days: 90
+
+      - name: Upload Symbols
+        working-directory: '${{ github.workspace }}/AndroidCelestia'
+        env:
+          SENTRY_ORG: celestia-vs
+          SENTRY_PROJECT: android
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          shopt -s globstar
+          mkdir bundle
+          sentry-cli debug-files bundle-jvm --output bundle --debug-id $BUNDLE_UUID app/src/main/java
+          sentry-cli debug-files bundle-jvm --output bundle --debug-id $FLAVOR_BUNDLE_UUID app/src/$FLAVOR/java
+          sentry-cli debug-files bundle-jvm --output bundle --debug-id $CELESTIA_BUNDLE_UUID Celestia/src/main/java
+          sentry-cli debug-files bundle-jvm --output bundle --debug-id $CELESTIA_FLAVOR_BUNDLE_UUID Celestia/src/mobile/java
+          sentry-cli debug-files bundle-jvm --output bundle --debug-id $CELESTIA_FOUNDATION_BUNDLE_UUID CelestiaFoundation/src/main/java
+          sentry-cli debug-files bundle-jvm --output bundle --debug-id $CELESTIA_UI_BUNDLE_UUID CelestiaUI/src/main/java
+          sentry-cli debug-files bundle-jvm --output bundle --debug-id $CELESTIA_UI_FLAVOR_BUNDLE_UUID CelestiaUI/src/mobile/java
+          sentry-cli debug-files bundle-jvm --output bundle --debug-id $LINK_PREVIEW_BUNDLE_UUID LinkPreview/src/main/java
+          sentry-cli debug-files bundle-jvm --output bundle --debug-id $ZIP_UTILS_BUNDLE_UUID ZipUtils/src/main/java
+          sentry-cli debug-files upload --type jvm bundle
+          sentry-cli upload-proguard --uuid $PROGUARD_UUID app/build/outputs/mapping/$FLAVOR_TASK/mapping.txt
+          sentry-cli debug-files upload --include-sources Celestia/build/intermediates/cxx/RelWithDebInfo/
+          sentry-cli debug-files upload --include-sources ZipUtils/build/intermediates/cxx/RelWithDebInfo/
+
+          mkdir symbols
+          cp -r Celestia/build/intermediates/cxx/RelWithDebInfo/**/obj/* symbols
+          cp -r ZipUtils/build/intermediates/cxx/RelWithDebInfo/**/obj/* symbols
+
+          mkdir mapping
+          cp app/build/outputs/mapping/$FLAVOR_TASK/mapping.txt mapping
+
+      - name: Upload Symbols Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: '${{ matrix.outputFormat }}-symbols'
+          path: '${{ github.workspace }}/AndroidCelestia/symbols'
           retention-days: 90
 
       - name: Upload Mapping Artifacts

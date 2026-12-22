@@ -10,12 +10,19 @@
 #include <jni.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <array>
 #include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <pthread.h>
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
 #include <swappy/swappyGL.h>
 #include <swappy/swappyGL_extra.h>
+#include <celengine/render.h>
 #include <celestia/celestiacore.h>
+#include <celimage/image.h>
+#include <celimage/imageformats.h>
 
 #include <android/log.h>
 
@@ -66,14 +73,14 @@ static void KHRONOS_APIENTRY CelestiaKHRDebugCallback(GLenum source,
         default:                                 severityStr = "UNKNOWN"; break;
     }
     LOG_INFO("[GL_KHR_debug] source=%s type=%s id=%u severity=%s: %.*s",
-             sourceStr, typeStr, id, severityStr, (int)length, message);
+             sourceStr, typeStr, id, severityStr, static_cast<int>(length), message);
 }
 #endif
 
-#define CELESTIA_RENDERER_FRAME_MAX             0
-#define CELESTIA_RENDERER_FRAME_60FPS           1
-#define CELESTIA_RENDERER_FRAME_30FPS           2
-#define CELESTIA_RENDERER_FRAME_20FPS           3
+constexpr int CELESTIA_RENDERER_FRAME_MAX = 0;
+constexpr int CELESTIA_RENDERER_FRAME_60FPS = 1;
+constexpr int CELESTIA_RENDERER_FRAME_30FPS = 2;
+constexpr int CELESTIA_RENDERER_FRAME_20FPS = 3;
 
 struct CelestiaSurface
 {
@@ -117,13 +124,13 @@ public:
 
     CelestiaCore *core = nullptr;
 
-    enum RenderThreadMessage {
-        MSG_NONE = 0,
-        MSG_WINDOW_SET,
-        MSG_RENDER_LOOP_EXIT
+    enum class RenderThreadMessage {
+        None,
+        WindowSet,
+        RenderLoopExit,
     };
 
-    enum RenderThreadMessage msg = MSG_NONE;
+    RenderThreadMessage msg = RenderThreadMessage::None;
 
     bool enableMultisample = false;
     bool engineStartedCalled = false;
@@ -139,6 +146,7 @@ public:
 
     static JavaVM *jvm;
     static jmethodID flushTasksMethod;
+    static jmethodID flushScreenshotTasksMethod;
     static jmethodID engineStartedMethod;
 
 private:
@@ -174,6 +182,7 @@ private:
 
 JavaVM *CelestiaRenderer::jvm = nullptr;
 jmethodID CelestiaRenderer::flushTasksMethod = nullptr;
+jmethodID CelestiaRenderer::flushScreenshotTasksMethod = nullptr;
 jmethodID CelestiaRenderer::engineStartedMethod = nullptr;
 
 bool CelestiaRenderer::initialize()
@@ -185,6 +194,7 @@ bool CelestiaRenderer::initialize()
                 EGL_BLUE_SIZE, 8,
                 EGL_GREEN_SIZE, 8,
                 EGL_RED_SIZE, 8,
+                EGL_ALPHA_SIZE, 8,
                 EGL_DEPTH_SIZE, 16,
                 EGL_SAMPLES, 4,
                 EGL_SAMPLE_BUFFERS, 1,
@@ -195,6 +205,7 @@ bool CelestiaRenderer::initialize()
                 EGL_BLUE_SIZE, 8,
                 EGL_GREEN_SIZE, 8,
                 EGL_RED_SIZE, 8,
+                EGL_ALPHA_SIZE, 8,
                 EGL_DEPTH_SIZE, 16,
                 EGL_NONE
         };
@@ -387,7 +398,7 @@ void CelestiaRenderer::start()
 void CelestiaRenderer::stop()
 {
     lock();
-    msg = CelestiaRenderer::MSG_RENDER_LOOP_EXIT;
+    msg = CelestiaRenderer::RenderThreadMessage::RenderLoopExit;
     unlock();
 
     pthread_join(threadId, nullptr);
@@ -431,7 +442,7 @@ void CelestiaRenderer::setSurface(JNIEnv *env, jobject m_surface, bool presentat
 {
     lock();
     CelestiaSurface &s = presentation ? presentationSurface : surface;
-    msg = CelestiaRenderer::MSG_WINDOW_SET;
+    msg = CelestiaRenderer::RenderThreadMessage::WindowSet;
 
     if (s.surface != EGL_NO_SURFACE)
     {
@@ -566,7 +577,7 @@ void CelestiaRenderer::initQuadShader() {
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
@@ -701,7 +712,7 @@ void CelestiaRenderer::drawTextureToScreen(unsigned int texture) {
 
 void *CelestiaRenderer::threadCallback(void *self)
 {
-    auto renderer = (CelestiaRenderer *)self;
+    auto renderer = static_cast<CelestiaRenderer *>(self);
 
     // Create ENV for the native thread
     JNIEnv *newEnv;
@@ -709,10 +720,9 @@ void *CelestiaRenderer::threadCallback(void *self)
     args.version = JNI_VERSION_1_6;
     args.name = nullptr;
     args.group = nullptr;
-    CelestiaRenderer::jvm->AttachCurrentThread(&newEnv, &args);
-
-    pthread_key_create(&javaEnvKey, nullptr);
-    pthread_setspecific(javaEnvKey, newEnv);
+    if (CelestiaRenderer::jvm->AttachCurrentThread(&newEnv, &args) != JNI_OK)
+        __android_log_assert(nullptr, LOG_TAG, "Could not attach renderer thread to JVM");
+    renderThreadEnv = newEnv;
 
     bool renderingEnabled = true;
 
@@ -731,28 +741,31 @@ void *CelestiaRenderer::threadCallback(void *self)
 
         switch (renderer->msg)
         {
-            case CelestiaRenderer::MSG_WINDOW_SET:
+            case CelestiaRenderer::RenderThreadMessage::WindowSet:
                 renderer->initialize();
                 break;
-            case CelestiaRenderer::MSG_RENDER_LOOP_EXIT:
+            case CelestiaRenderer::RenderThreadMessage::RenderLoopExit:
                 renderingEnabled = false;
                 break;
             default:
                 break;
         }
-        renderer->msg = CelestiaRenderer::MSG_NONE;
+        renderer->msg = CelestiaRenderer::RenderThreadMessage::None;
 
         bool needsDrawn = false;
         bool hasPendingTasks = renderer->hasPendingTasks;
         CelestiaSurface &s = renderer->presentationSurface.surface != EGL_NO_SURFACE ? renderer->presentationSurface : renderer->surface;
         int newWindowWidth  = s.windowWidth;
         int newWindowHeight = s.windowHeight;
-        if (renderer->engineStartedCalled && s.surface != EGL_NO_SURFACE && renderer->core)
+        if (renderingEnabled && renderer->engineStartedCalled && s.surface != EGL_NO_SURFACE &&
+            renderer->core && newWindowWidth > 0 && newWindowHeight > 0)
             needsDrawn = true;
+        EGLSurface renderSurface = s.surface;
         renderer->unlock();
 
+        bool hasPendingScreenshots = false;
         if (renderer->engineStartedCalled && hasPendingTasks)
-            newEnv->CallVoidMethod(renderer->javaObject, CelestiaRenderer::flushTasksMethod);
+            hasPendingScreenshots = static_cast<bool>(newEnv->CallBooleanMethod(renderer->javaObject, CelestiaRenderer::flushTasksMethod));
 
         if (needsDrawn)
         {
@@ -788,10 +801,17 @@ void *CelestiaRenderer::threadCallback(void *self)
                         0, 0, renderer->presentationSurface.windowWidth, renderer->presentationSurface.windowHeight,
                         0, 0, renderer->presentationSurface.windowWidth, renderer->presentationSurface.windowHeight,
                         GL_COLOR_BUFFER_BIT,
-                        GL_LINEAR
+                        GL_NEAREST
                     );
                 }
 
+                if (hasPendingScreenshots) {
+                    // Read the resolved frame, not the multisample buffer or a swapped window.
+                    glBindFramebuffer(GL_FRAMEBUFFER, renderer->offscreenFbo);
+                    newEnv->CallVoidMethod(renderer->javaObject, CelestiaRenderer::flushScreenshotTasksMethod,
+                                          renderer->offscreenFbo != 0 ? JNI_TRUE : JNI_FALSE);
+                    hasPendingScreenshots = false;
+                }
                 glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 
                 // Blit to main surface
@@ -820,14 +840,21 @@ void *CelestiaRenderer::threadCallback(void *self)
                 // MSAA comes from EGLConfig if enabled
                 renderer->resizeIfNeeded(newWindowWidth, newWindowHeight);
                 renderer->tickAndDraw();
-                if (!SwappyGL_swap(renderer->display, s.surface))
+                if (hasPendingScreenshots) {
+                    newEnv->CallVoidMethod(renderer->javaObject, CelestiaRenderer::flushScreenshotTasksMethod, JNI_TRUE);
+                    hasPendingScreenshots = false;
+                }
+                if (!SwappyGL_swap(renderer->display, renderSurface))
                     LOG_ERROR("SwappyGL_swap() returned error %d", eglGetError());
             }
         }
+        if (hasPendingScreenshots)
+            newEnv->CallVoidMethod(renderer->javaObject, CelestiaRenderer::flushScreenshotTasksMethod, JNI_FALSE);
     }
     renderer->destroy();
 
     // Detach
+    renderThreadEnv = nullptr;
     CelestiaRenderer::jvm->DetachCurrentThread();
     pthread_exit(nullptr);
 }
@@ -835,11 +862,12 @@ void *CelestiaRenderer::threadCallback(void *self)
 extern "C"
 JNIEXPORT void JNICALL
 Java_space_celestia_celestia_Renderer_c_1initialize(JNIEnv *env, jobject thiz, jlong ptr) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
     renderer->javaObject = env->NewGlobalRef(thiz);
     jclass clazz = env->GetObjectClass(thiz);
     CelestiaRenderer::engineStartedMethod = env->GetMethodID(clazz, "engineStarted", "(I)Z");
-    CelestiaRenderer::flushTasksMethod = env->GetMethodID(clazz, "flushTasks", "()V");
+    CelestiaRenderer::flushTasksMethod = env->GetMethodID(clazz, "flushTasks", "()Z");
+    CelestiaRenderer::flushScreenshotTasksMethod = env->GetMethodID(clazz, "flushScreenshotTasks", "(Z)V");
 
     env->GetJavaVM(&CelestiaRenderer::jvm);
 }
@@ -848,7 +876,7 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_space_celestia_celestia_Renderer_c_1destroy(JNIEnv *env, jobject thiz, jlong ptr) {
 
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
     env->DeleteGlobalRef(renderer->javaObject);
     delete renderer;
 }
@@ -865,7 +893,7 @@ Java_space_celestia_celestia_Renderer_c_1start(JNIEnv *env, jobject thiz,
 
     LOG_INFO("Creating renderer thread");
 
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
     renderer->enableMultisample = static_cast<bool>(enable_multisample);
 
     renderer->start();
@@ -874,7 +902,7 @@ Java_space_celestia_celestia_Renderer_c_1start(JNIEnv *env, jobject thiz,
 extern "C"
 JNIEXPORT void JNICALL
 Java_space_celestia_celestia_Renderer_c_1stop(JNIEnv *env, jobject thiz, jlong ptr) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
 
     LOG_INFO("Stopping renderer thread");
     renderer->stop();
@@ -886,7 +914,7 @@ Java_space_celestia_celestia_Renderer_c_1stop(JNIEnv *env, jobject thiz, jlong p
 extern "C"
 JNIEXPORT void JNICALL
 Java_space_celestia_celestia_Renderer_c_1pause(JNIEnv *env, jobject thiz, jlong ptr) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
 
     renderer->pause();
 }
@@ -894,7 +922,7 @@ Java_space_celestia_celestia_Renderer_c_1pause(JNIEnv *env, jobject thiz, jlong 
 extern "C"
 JNIEXPORT void JNICALL
 Java_space_celestia_celestia_Renderer_c_1resume(JNIEnv *env, jobject thiz, jlong ptr) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
 
     renderer->resume();
 }
@@ -904,7 +932,7 @@ JNIEXPORT void JNICALL
 Java_space_celestia_celestia_Renderer_c_1setSurface(JNIEnv *env, jobject thiz,
                                                     jlong ptr,
                                                     jobject surface) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
 
     renderer->setSurface(env, surface, false);
 }
@@ -914,7 +942,7 @@ JNIEXPORT void JNICALL
 Java_space_celestia_celestia_Renderer_c_1setPresentationSurface(JNIEnv *env, jobject thiz,
                                                                 jlong ptr,
                                                                 jobject surface) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
 
     renderer->setSurface(env, surface, true);
 }
@@ -925,9 +953,9 @@ Java_space_celestia_celestia_Renderer_c_1setCorePointer(JNIEnv *env,
                                                         jobject thiz,
                                                         jlong ptr,
                                                         jlong core_ptr) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
 
-    renderer->setCorePointer((CelestiaCore *)core_ptr);
+    renderer->setCorePointer(fromHandle<CelestiaCore>(core_ptr));
 }
 
 extern "C"
@@ -937,7 +965,7 @@ Java_space_celestia_celestia_Renderer_c_1setSurfaceSize(JNIEnv *env,
                                                         jlong ptr,
                                                         jint width,
                                                         jint height) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
 
     renderer->setSize(width, height, false);
 }
@@ -949,7 +977,7 @@ Java_space_celestia_celestia_Renderer_c_1setPresentationSurfaceSize(JNIEnv *env,
                                                                     jlong ptr,
                                                                     jint width,
                                                                     jint height) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
 
     renderer->setSize(width, height, true);
 }
@@ -959,7 +987,7 @@ JNIEXPORT void JNICALL
 Java_space_celestia_celestia_Renderer_c_1makeContextCurrent(JNIEnv *env,
                                                             jobject thiz,
                                                             jlong ptr) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
     renderer->makeContextCurrent();
 }
 
@@ -969,7 +997,7 @@ Java_space_celestia_celestia_Renderer_c_1setFrameRateOption(JNIEnv *env,
                                                             jobject thiz,
                                                             jlong ptr,
                                                             jint frame_rate_option) {
-    auto renderer = (CelestiaRenderer *)ptr;
+    auto renderer = fromHandle<CelestiaRenderer>(ptr);
 
     renderer->setFrameRateOption(frame_rate_option);
 }
@@ -978,7 +1006,7 @@ extern "C"
 JNIEXPORT jlong JNICALL
 Java_space_celestia_celestia_Renderer_c_1createNativeRenderObject(JNIEnv *env,
                                                                   jclass clazz) {
-    return (jlong)new CelestiaRenderer;
+    return toHandle(new CelestiaRenderer);
 }
 
 extern "C"
@@ -986,15 +1014,97 @@ JNIEXPORT void JNICALL
 Java_space_celestia_celestia_Renderer_c_1setHasPendingTasks(JNIEnv *env, jobject thiz,
                                                             jlong pointer,
                                                             jboolean has_pending_tasks) {
-    auto renderer = reinterpret_cast<CelestiaRenderer *>(pointer);
+    auto renderer = fromHandle<CelestiaRenderer>(pointer);
     renderer->setHasPendingTasks(static_cast<bool>(has_pending_tasks));
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_space_celestia_celestia_Renderer_c_1saveScreenshot(JNIEnv *env, jobject thiz,
+                                                       jlong pointer, jstring file_path,
+                                                       jint image_type, jboolean transparent) {
+    const char *c_path = env->GetStringUTFChars(file_path, nullptr);
+    if (c_path == nullptr)
+        return JNI_FALSE;
+    std::filesystem::path path(c_path);
+    env->ReleaseStringUTFChars(file_path, c_path);
+    auto type = static_cast<ContentType>(image_type);
+    if (type == ContentType::Unknown)
+        type = DetermineFileType(path);
+    if (!celestia::engine::Image::canSave(type))
+    {
+        LOG_ERROR("Unable to capture screenshot: unsupported image type");
+        return JNI_FALSE;
+    }
+    if (transparent && type != ContentType::PNG)
+    {
+        LOG_ERROR("Unable to capture transparent screenshot: PNG is required");
+        return JNI_FALSE;
+    }
+
+    auto renderer = fromHandle<CelestiaRenderer>(pointer);
+    std::unique_lock<CelestiaRenderer> guard(*renderer);
+    EGLSurface readSurface = eglGetCurrentSurface(EGL_READ);
+    if (renderer->core == nullptr || renderer->core->getRenderer() == nullptr ||
+        renderer->context == EGL_NO_CONTEXT ||
+        eglGetCurrentContext() != renderer->context || readSurface == EGL_NO_SURFACE ||
+        (readSurface != renderer->surface.surface && readSurface != renderer->presentationSurface.surface) ||
+        renderer->msg == CelestiaRenderer::RenderThreadMessage::WindowSet)
+    {
+        LOG_ERROR("Unable to capture screenshot: render context or surface is unavailable");
+        return JNI_FALSE;
+    }
+
+    GLenum status = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE)
+    {
+        LOG_ERROR("Unable to capture screenshot: incomplete read framebuffer (%u)", status);
+        return JNI_FALSE;
+    }
+
+    std::array<int, 4> viewport{};
+    celestia::engine::PixelFormat format;
+    renderer->core->getCaptureInfo(viewport, format);
+    if (viewport[2] <= 0 || viewport[3] <= 0 ||
+        viewport[2] > celestia::engine::Image::MAX_DIMENSION ||
+        viewport[3] > celestia::engine::Image::MAX_DIMENSION)
+    {
+        LOG_ERROR("Unable to capture screenshot: invalid viewport (%d x %d)", viewport[2], viewport[3]);
+        return JNI_FALSE;
+    }
+
+    if (transparent)
+        format = celestia::engine::PixelFormat::RGBA;
+    celestia::engine::Image image(format, viewport[2], viewport[3]);
+    const bool wasTransparent = renderer->core->getRenderer()->getTransparentBackground();
+    if (transparent)
+    {
+        renderer->core->getRenderer()->setTransparentBackground(true);
+        renderer->core->draw();
+    }
+    const bool captured = renderer->core->captureImage(image.getPixels(), viewport, format);
+    if (transparent)
+    {
+        renderer->core->getRenderer()->setTransparentBackground(wasTransparent);
+        renderer->core->draw();
+    }
+    if (!captured)
+        return JNI_FALSE;
+    guard.unlock();
+    if (transparent)
+    {
+        celestia::engine::unpremultiplyRGBA(image);
+        return celestia::engine::SavePNGImage(path, image, true) ? JNI_TRUE : JNI_FALSE;
+    }
+    bool result = image.save(path, type);
+    return result ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C"
 JNIEXPORT jfloat JNICALL
 Java_space_celestia_celestia_Renderer_c_1getRenderingScaleX(JNIEnv *env, jobject thiz,
                                                              jlong pointer) {
-    auto renderer = reinterpret_cast<CelestiaRenderer *>(pointer);
+    auto renderer = fromHandle<CelestiaRenderer>(pointer);
     // Return width ratio (presentationSurface / surface) if both surfaces exist, otherwise 1.0
     if (renderer->presentationSurface.surface != EGL_NO_SURFACE && 
         renderer->surface.surface != EGL_NO_SURFACE &&
@@ -1009,7 +1119,7 @@ extern "C"
 JNIEXPORT jfloat JNICALL
 Java_space_celestia_celestia_Renderer_c_1getRenderingScaleY(JNIEnv *env, jobject thiz,
                                                              jlong pointer) {
-    auto renderer = reinterpret_cast<CelestiaRenderer *>(pointer);
+    auto renderer = fromHandle<CelestiaRenderer>(pointer);
     // Return height ratio (presentationSurface / surface) if both surfaces exist, otherwise 1.0
     if (renderer->presentationSurface.surface != EGL_NO_SURFACE && 
         renderer->surface.surface != EGL_NO_SURFACE &&
@@ -1024,6 +1134,6 @@ extern "C"
 JNIEXPORT jboolean JNICALL
 Java_space_celestia_celestia_Renderer_c_1hasPresentationSurface(JNIEnv *env, jobject thiz,
                                                                  jlong pointer) {
-    auto renderer = reinterpret_cast<CelestiaRenderer *>(pointer);
+    auto renderer = fromHandle<CelestiaRenderer>(pointer);
     return renderer->presentationSurface.surface != EGL_NO_SURFACE;
 }

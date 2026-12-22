@@ -33,7 +33,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.dimensionResource
+import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.dropUnlessResumed
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -45,6 +48,7 @@ import space.celestia.celestiafoundation.resource.model.ResourceManager
 import space.celestia.celestiaui.utils.URLHelper
 import space.celestia.celestiaui.R
 import space.celestia.celestiaui.compose.SimpleAlertDialog
+import space.celestia.celestiaui.compose.SwitchRow
 import space.celestia.celestiaui.info.model.CelestiaAction
 import space.celestia.celestiaui.info.model.perform
 import space.celestia.celestiaui.resource.viewmodel.AddonViewModel
@@ -66,6 +70,7 @@ sealed class AddonAlert {
     data object Uninstall: AddonAlert()
     data object UninstallFailed: AddonAlert()
     data object ObjectNotFound: AddonAlert()
+    data object Incompatible: AddonAlert()
     data class DownloadFailed(val message: String): AddonAlert()
 }
 
@@ -85,14 +90,15 @@ fun AddonScreen(
     val viewModel: AddonViewModel = hiltViewModel()
     var info by rememberSaveable { mutableStateOf(item) }
     var installedAddonChecksum by rememberSaveable { mutableStateOf<String?>(null) }
+    var hookEnabled by remember(info.id) { mutableStateOf(viewModel.resourceManager.isHookEnabled(info.id)) }
     val context = LocalContext.current
     var alert by remember { mutableStateOf<AddonAlert?>(null) }
 
     fun getAddonState(): AddonState {
-        if (viewModel.resourceManager.isInstalled(info))
-            return AddonState.Installed
         if (viewModel.resourceManager.isDownloading(info.id))
             return AddonState.Downloading
+        if (viewModel.resourceManager.isInstalled(info))
+            return AddonState.Installed
         return AddonState.None
     }
 
@@ -107,7 +113,7 @@ fun AddonScreen(
         installedAddonChecksum = installedItem?.checksum
     }
 
-    var state by rememberSaveable { mutableStateOf(getAddonState()) }
+    var state by remember(info.id) { mutableStateOf(getAddonState()) }
     var downloadProgress by remember { mutableFloatStateOf(0.0f) }
     val animatedProgress by animateFloatAsState(
         targetValue = downloadProgress,
@@ -118,9 +124,27 @@ fun AddonScreen(
         val newState = getAddonState()
         if (newState !is AddonState.Downloading)
             downloadProgress = 0.0f
-        if (newState !is AddonState.Installed)
+        if (newState is AddonState.None)
             installedAddonChecksum = null
         state = newState
+        hookEnabled = viewModel.resourceManager.isHookEnabled(info.id)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        updateAddonState()
+    }
+
+    fun startDownload(isUpdate: Boolean) {
+        if (!info.supportsApiVersion(AppCore.apiVersion())) {
+            alert = AddonAlert.Incompatible
+            return
+        }
+        val destination = File(context.cacheDir, info.id)
+        if (isUpdate)
+            viewModel.resourceManager.reinstall(info, destination)
+        else
+            viewModel.resourceManager.download(info, destination)
+        updateAddonState()
     }
 
     val scope = rememberCoroutineScope()
@@ -141,8 +165,12 @@ fun AddonScreen(
             }
 
             override fun onFileUnzipped(identifier: String) {
-                if (identifier == info.id)
-                    updateAddonState()
+                if (identifier == info.id) {
+                    scope.launch {
+                        installedAddonChecksum = viewModel.resourceManager.installedResourceAsync(info)?.checksum
+                        updateAddonState()
+                    }
+                }
             }
 
             override fun onResourceFetchError(
@@ -150,6 +178,7 @@ fun AddonScreen(
                 errorContext: ResourceManager.ErrorContext
             ) {
                 if (identifier == info.id) {
+                    updateAddonState()
                     val message = when (errorContext) {
                         ResourceManager.ErrorContext.ZipError -> CelestiaString(
                             "Error unzipping add-on",
@@ -179,7 +208,6 @@ fun AddonScreen(
                         else -> null
                     } ?: return
                     alert = AddonAlert.DownloadFailed(message)
-                    updateAddonState()
                 }
             }
 
@@ -221,12 +249,15 @@ fun AddonScreen(
             openSubscriptionPage = openSubscriptionPage,
             externalLinkClicked = externalLinkClicked,
         )
+        val actionHorizontalPadding = dimensionResource(R.dimen.common_page_medium_margin_horizontal)
+        val actionButtonModifier = Modifier.fillMaxWidth().padding(horizontal = actionHorizontalPadding)
         Column(
             verticalArrangement = Arrangement.spacedBy(dimensionResource(R.dimen.common_page_button_gap_vertical)),
             modifier = Modifier.fillMaxWidth().padding(
-                start = dimensionResource(R.dimen.common_page_medium_margin_horizontal),
-                end = dimensionResource(R.dimen.common_page_medium_margin_horizontal),
-                top = dimensionResource(R.dimen.common_page_medium_gap_vertical),
+                top = if (state is AddonState.Installed && info.type == "hook")
+                    0.dp
+                else
+                    dimensionResource(R.dimen.common_page_medium_gap_vertical),
                 bottom = dimensionResource(R.dimen.common_page_medium_margin_vertical)
             )
         ) {
@@ -234,10 +265,22 @@ fun AddonScreen(
                 val scriptName = info.mainScriptName
                 val objectName = info.objectName
                 val addonType = info.type
-                if (objectName != null && addonType != "script") {
+                if (addonType == "hook") {
+                    SwitchRow(
+                        primaryText = CelestiaString("Enabled", "Whether a hook add-on is enabled"),
+                        checked = hookEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.resourceManager.setHookEnabled(info.id, enabled)
+                            hookEnabled = enabled
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalPadding = actionHorizontalPadding
+                    )
+                }
+                if (objectName != null && addonType != "script" && addonType != "hook") {
                     val selection = viewModel.appCore.simulation.findObject(objectName)
                     if (!selection.isEmpty) {
-                        FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = dropUnlessResumed {
+                        FilledTonalButton(modifier = actionButtonModifier, onClick = dropUnlessResumed {
                             scope.launch(viewModel.executor.asCoroutineDispatcher()) {
                                 viewModel.appCore.simulation.selection = selection
                                 viewModel.appCore.perform(CelestiaAction.GoTo)
@@ -252,7 +295,7 @@ fun AddonScreen(
                     val scriptFile =
                         File(viewModel.resourceManager.contextDirectory(info), scriptName)
                     if (scriptFile.exists()) {
-                        FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = dropUnlessResumed {
+                        FilledTonalButton(modifier = actionButtonModifier, onClick = dropUnlessResumed {
                             requestRunScript(scriptFile)
                         }) {
                             Text(CelestiaString("Run", "Run a script"))
@@ -261,19 +304,17 @@ fun AddonScreen(
                 }
 
                 if (installedAddonChecksum != null && info.checksum != installedAddonChecksum) {
-                    FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = dropUnlessResumed {
-                        viewModel.resourceManager.reinstall(info, File(context.cacheDir, info.id))
-                        updateAddonState()
+                    FilledTonalButton(modifier = actionButtonModifier, onClick = dropUnlessResumed {
+                        startDownload(isUpdate = true)
                     }) {
                         Text(CelestiaString("Update", ""))
                     }
                 }
             }
-            FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = dropUnlessResumed {
+            FilledTonalButton(modifier = actionButtonModifier, onClick = dropUnlessResumed {
                 when (state) {
                     is AddonState.None -> {
-                        viewModel.resourceManager.download(info, File(context.cacheDir, info.id))
-                        updateAddonState()
+                        startDownload(isUpdate = false)
                     }
 
                     is AddonState.Downloading -> {
@@ -304,6 +345,13 @@ fun AddonScreen(
 
     alert?.let { content ->
         when (content) {
+            is AddonAlert.Incompatible -> {
+                SimpleAlertDialog(
+                    onDismissRequest = { alert = null },
+                    onConfirm = { alert = null },
+                    title = CelestiaString("This add-on is not compatible with this version of Celestia.", "")
+                )
+            }
             is AddonAlert.DownloadFailed -> {
                 SimpleAlertDialog(
                     onDismissRequest = { alert = null },

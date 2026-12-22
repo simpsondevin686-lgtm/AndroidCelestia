@@ -23,7 +23,11 @@ plugins {
 }
 
 android {
-    compileSdk = libs.versions.compile.sdk.get().toInt()
+    compileSdk {
+        version = release(libs.versions.compile.sdk.asProvider().get().toInt()) {
+            minorApiLevel = libs.versions.compile.sdk.minor.get().toInt()
+        }
+    }
     buildToolsVersion = libs.versions.build.tools.get()
     ndkVersion = libs.versions.ndk.get()
 
@@ -94,13 +98,18 @@ kotlin {
 
 // Custom tasks
 val copyLocalizedFiles = tasks.register<Exec>("copyLocalizedFiles") {
-    println("Copying localized files")
+    description = "Copy localized Android resources"
     workingDir = projectDir
     executable = "/bin/sh"
-    args = listOf("copy_localized_files.sh", File(File(File(projectDir, "src"), "main"), "res").absolutePath)
+    args = listOf(
+        "copy_localized_files.sh",
+        projectDir.resolve("src/main/res").absolutePath,
+        "app"
+    )
 }
 
 val copyGeneralData = tasks.register<Exec>("copyGeneralData") {
+    description = "Copy Celestia data and configuration into app assets"
     mustRunAfter(copyLocalizedFiles)
     workingDir = projectDir
     executable = "/bin/sh"
@@ -108,8 +117,8 @@ val copyGeneralData = tasks.register<Exec>("copyGeneralData") {
 }
 
 val convertPO = tasks.register<Exec>("convertPO") {
+    description = "Compile PO translations into app locale assets"
     mustRunAfter(copyGeneralData)
-    println("Converting PO")
     workingDir = projectDir
     executable = "/bin/sh"
     args = listOf("convert_po.sh", File(File(File(projectDir, "src"), "sideload"), "assets").absolutePath)
@@ -140,12 +149,10 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.drawerlayout)
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.lifecycle.viewmodel.navigation3)
 
     implementation(libs.material)
     implementation(libs.kotlinx.serialization.json)
@@ -164,7 +171,6 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
-    implementation(libs.androidx.hilt.navigation.compose)
 
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)

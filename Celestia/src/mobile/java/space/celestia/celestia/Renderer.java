@@ -10,6 +10,8 @@
 package space.celestia.celestia;
 
 import android.app.Activity;
+import android.os.CancellationSignal;
+import android.util.Log;
 import android.view.Surface;
 
 import androidx.annotation.NonNull;
@@ -28,11 +30,17 @@ public class Renderer implements AutoCloseable {
         void call();
     }
 
+    public interface ScreenshotCallback {
+        void call(boolean success);
+    }
+
     private List<Callback> tasks = new ArrayList<>();
+    private List<ScreenshotCallback> screenshotTasks = new ArrayList<>();
     private final Object taskLock = new Object();
     private final long pointer;
     private boolean started = false;
     private boolean closed = false;
+    private float mainSurfaceScale = 1.0f;
 
     private EngineStartedListener engineStartedListener = null;
 
@@ -63,6 +71,27 @@ public class Renderer implements AutoCloseable {
             if (previousTaskCount == 0)
                 c_setHasPendingTasks(pointer, true);
         }
+    }
+
+    public void saveScreenshot(@NonNull String path, int imageType,
+                               @NonNull CancellationSignal cancellation,
+                               @NonNull ScreenshotCallback callback) {
+        saveScreenshot(path, imageType, false, cancellation, callback);
+    }
+
+    public void saveScreenshot(@NonNull String path, int imageType, boolean transparent,
+                               @NonNull CancellationSignal cancellation,
+                               @NonNull ScreenshotCallback callback) {
+        if (cancellation.isCanceled()) return;
+        enqueueTask(() -> {
+            if (cancellation.isCanceled()) return;
+            screenshotTasks.add(frameAvailable -> {
+                if (cancellation.isCanceled()) return;
+                if (!frameAvailable)
+                    Log.e("Renderer", "Unable to capture screenshot: no rendered frame is available");
+                callback.call(frameAvailable && c_saveScreenshot(pointer, path, imageType, transparent));
+            });
+        });
     }
 
     public void startConditionally(@NonNull Activity activity, boolean enableMultisample) {
@@ -106,12 +135,23 @@ public class Renderer implements AutoCloseable {
         c_setPresentationSurfaceSize(pointer, width, height);
     }
 
-    public float getRenderingScaleX() {
-        return c_getRenderingScaleX(pointer);
+    public void setMainSurfaceScale(float scale) {
+        mainSurfaceScale = scale;
     }
 
-    public float getRenderingScaleY() {
-        return c_getRenderingScaleY(pointer);
+    public float getMainSurfaceScale() {
+        return mainSurfaceScale;
+    }
+
+    // Input starts in view pixels; the native ratios map the main surface to the presentation.
+    public float getInputScaleX() {
+        float ratio = c_getRenderingScaleX(pointer);
+        return ratio > 0 ? mainSurfaceScale * ratio : mainSurfaceScale;
+    }
+
+    public float getInputScaleY() {
+        float ratio = c_getRenderingScaleY(pointer);
+        return ratio > 0 ? mainSurfaceScale * ratio : mainSurfaceScale;
     }
 
     public boolean hasPresentationSurface() {
@@ -134,16 +174,25 @@ public class Renderer implements AutoCloseable {
         return result;
     }
 
-    private void flushTasks() {
+    private boolean flushTasks() {
         ArrayList<Callback> taskCopy;
         synchronized (taskLock) {
-            if (tasks.isEmpty()) return;
+            if (tasks.isEmpty()) return !screenshotTasks.isEmpty();
             taskCopy = new ArrayList<>(tasks);
             tasks = new ArrayList<>();
             c_setHasPendingTasks(pointer, false);
         }
         for (Callback task : taskCopy)
             task.call();
+        return !screenshotTasks.isEmpty();
+    }
+
+    private void flushScreenshotTasks(boolean frameAvailable) {
+        if (screenshotTasks.isEmpty()) return;
+        List<ScreenshotCallback> taskCopy = screenshotTasks;
+        screenshotTasks = new ArrayList<>();
+        for (ScreenshotCallback task : taskCopy)
+            task.call(frameAvailable);
     }
 
     private static native long c_createNativeRenderObject();
@@ -164,4 +213,5 @@ public class Renderer implements AutoCloseable {
     private native float c_getRenderingScaleX(long pointer);
     private native float c_getRenderingScaleY(long pointer);
     private native boolean c_hasPresentationSurface(long pointer);
+    private native boolean c_saveScreenshot(long pointer, String path, int imageType, boolean transparent);
 }

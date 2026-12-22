@@ -30,11 +30,14 @@ import space.celestia.celestiaui.resource.model.FeatureFlags
 import space.celestia.celestiaui.resource.model.FeatureFlagsManager
 import space.celestia.celestiaui.resource.model.ResourceAPIService
 import space.celestia.celestiaui.settings.viewmodel.SettingsEntryProvider
+import space.celestia.celestiaui.settings.viewmodel.SettingsKey
 import space.celestia.celestiaui.utils.AppStatusReporter
 import space.celestia.celestiaui.utils.PreferenceManager
 import space.celestia.mobilecelestia.BuildConfig
 import space.celestia.celestiaui.pushnotification.UserAPIService
+import space.celestia.celestiaui.purchase.PurchaseManager
 import space.celestia.mobilecelestia.settings.SettingsEntryProviderImpl
+import java.io.File
 import java.util.concurrent.Executor
 import javax.inject.Singleton
 
@@ -65,8 +68,8 @@ object AppModule {
 
     @Singleton
     @Provides
-    fun provideResourceManager(): ResourceManager {
-        return ResourceManager()
+    fun provideResourceManager(@ApplicationContext context: Context): ResourceManager {
+        return ResourceManager(context.getSharedPreferences("celestia", Context.MODE_PRIVATE))
     }
 
     @Singleton
@@ -78,7 +81,7 @@ object AppModule {
     @Singleton
     @Provides
     fun provideFeatureFlagsManager(@ApplicationContext context: Context, resourceAPI: ResourceAPIService, @AppSettingsNoBackup appSettings: PreferenceManager, platform: Platform): FeatureFlagsManager {
-        return FeatureFlagsManager(resourceAPI = resourceAPI, preferenceManager = appSettings, platform = platform.name, distribution = platform.flavor, version = context.versionName)
+        return FeatureFlagsManager(resourceAPI = resourceAPI, preferenceManager = appSettings, platform = platform.name, distribution = { platform.distribution() }, version = context.versionName, overrideFile = File(context.filesDir, "feature-flags.json"))
     }
 
     @Singleton
@@ -103,15 +106,19 @@ object AppModule {
 
     @Singleton
     @Provides
-    fun provideRendererSettings(@AppSettings appSettings: PreferenceManager): RendererSettings {
+    fun provideRendererSettings(@AppSettings appSettings: PreferenceManager, @CoreSettings coreSettings: PreferenceManager): RendererSettings {
+        val sceneMSAAKey = PreferenceManager.CustomKey(SettingsKey.SceneMSAA.valueString)
+        if (coreSettings[sceneMSAAKey] == null) {
+            coreSettings[sceneMSAAKey] = if (appSettings[PreferenceManager.PredefinedKey.MSAA] == "true") "1" else "0"
+        }
         return RendererSettings(
             density = 0.0f,
             fontScale = 0.0f,
             safeAreaInsets = EdgeInsets(),
             frameRateOption = appSettings[PreferenceManager.PredefinedKey.FrameRateOption]?.toIntOrNull() ?: Renderer.FRAME_60FPS,
-            enableFullResolution = appSettings[PreferenceManager.PredefinedKey.FullDPI] != "false", // default on
-            enableMultisample = appSettings[PreferenceManager.PredefinedKey.MSAA] == "true",
-            enableSRGBRendering = appSettings[PreferenceManager.PredefinedKey.SRGBRendering] == "true",
+            renderingScale = appSettings[PreferenceManager.PredefinedKey.RenderingScale]?.toIntOrNull() ?: 0,
+            enableMultisample = coreSettings[sceneMSAAKey] == "1",
+            enablePresentationMultisample = appSettings[PreferenceManager.PredefinedKey.PresentationMSAA] == "true",
             shadowMapSize = appSettings[PreferenceManager.PredefinedKey.ShadowMapSize]
                 ?.toIntOrNull()
                 ?.takeIf { it in setOf(0, 1024, 2048, 4096, 8192) }
@@ -135,14 +142,37 @@ object AppModule {
     @Provides
     @CoreSettings
     fun provideCoreSettings(@ApplicationContext context: Context): PreferenceManager {
-        return PreferenceManager(context, "celestia_setting")
+        val settings = PreferenceManager(context, "celestia_setting")
+        val migrationKey = PreferenceManager.CustomKey("StarColorsIlluminantEMigrated")
+        if (settings[migrationKey] != "true") {
+            val starColorsKey = PreferenceManager.CustomKey("StarColors")
+            val starColors = settings[starColorsKey]?.toIntOrNull()
+            settings.startEditing()
+            if (starColors != null && starColors in 1..3) {
+                settings[starColorsKey] = (starColors + 1).toString()
+            }
+            settings[migrationKey] = "true"
+            settings.stopEditing()
+        }
+        return settings
     }
 
     @Singleton
     @Provides
     @AppSettings
     fun provideAppSettings(@ApplicationContext context: Context): PreferenceManager {
-        return PreferenceManager(context, "celestia")
+        val settings = PreferenceManager(context, "celestia")
+        val scaleKey = PreferenceManager.PredefinedKey.RenderingScale
+        val legacyKey = PreferenceManager.PredefinedKey.FullDPI
+        settings[legacyKey]?.let { fullDPI ->
+            settings.startEditing()
+            if (settings[scaleKey] == null) {
+                settings[scaleKey] = if (fullDPI == "false") "1" else "0"
+            }
+            settings[legacyKey] = null
+            settings.stopEditing()
+        }
+        return settings
     }
 
     @Singleton
@@ -196,8 +226,8 @@ object AppModule {
 
     @Singleton
     @Provides
-    fun providePlatform(): Platform {
-        return Platform(name = "android", flavor = BuildConfig.FLAVOR)
+    fun providePlatform(purchaseManager: PurchaseManager): Platform {
+        return Platform(name = "android", flavor = BuildConfig.FLAVOR, countryCode = purchaseManager::countryCode)
     }
 
     @Singleton

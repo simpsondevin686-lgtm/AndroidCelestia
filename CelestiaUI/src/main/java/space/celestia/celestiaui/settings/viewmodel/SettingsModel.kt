@@ -134,11 +134,15 @@ enum class SettingsKey : PreferenceManager.Key {
     ShowAutoMag,
     ShowSmoothLines,
     ToneMapping,
+    ExposureMode,
+    AutoExposureMeteringRate,
     EnableReverseWheel,
     EnableRayBasedDragging,
     EnableFocusZooming,
+    EnableInteractionInertia,
     EnableAlignCameraToSurfaceOnLand,
     SeparateRayleighMieScaleHeights,
+    SceneMSAA,
     // Int values
     TimeZone,
     DateFormat,
@@ -150,6 +154,7 @@ enum class SettingsKey : PreferenceManager.Key {
     MeasurementSystem,
     TemperatureScale,
     ScriptSystemAccessPolicy,
+    ScriptRunMode,
     StarColors,
     // Double values
     FaintestVisible,
@@ -162,6 +167,9 @@ enum class SettingsKey : PreferenceManager.Key {
     StarMaxIrradiance,
     StarDimClipFactor,
     StarExposure,
+    BloomStrength,
+    CameraExposureEV,
+    AutoExposureCompensation,
     Exposure;
 
     val displayName: String
@@ -286,9 +294,16 @@ enum class SettingsKey : PreferenceManager.Key {
             ShowAutoMag -> CelestiaString("Auto Mag", "Auto mag for star display")
             ShowSmoothLines -> CelestiaString("Smooth Lines", "Smooth lines for rendering")
             ToneMapping -> CelestiaString("Tone Mapping", "")
+            ExposureMode -> CelestiaString("Camera Exposure (Experimental)", "Output rendering settings")
+            BloomStrength -> CelestiaString("Bloom Strength", "Output rendering setting")
+            CameraExposureEV -> CelestiaString("Camera Exposure (EV)", "Camera exposure setting")
+            AutoExposureCompensation -> CelestiaString("Exposure Compensation (EV)", "Camera exposure setting")
+            AutoExposureMeteringRate -> CelestiaString("Metering Rate (Hz)", "Camera exposure setting")
+            SceneMSAA -> CelestiaString("Scene anti-aliasing", "Anti-aliasing for the rendered scene")
             EnableReverseWheel -> CelestiaString("Reverse Mouse Wheel", "")
             EnableRayBasedDragging -> CelestiaString("Ray-Based Dragging", "")
             EnableFocusZooming -> CelestiaString("Focus Zooming", "")
+            EnableInteractionInertia -> CelestiaString("Interaction Inertia", "")
             EnableAlignCameraToSurfaceOnLand -> CelestiaString("Align to Surface on Landing", "Option to align camera to surface when landing")
             SeparateRayleighMieScaleHeights -> CelestiaString("Separate Rayleigh and Mie Scale Heights", "Atmosphere rendering quality setting")
             TimeZone -> CelestiaString("Time Zone", "")
@@ -301,6 +316,7 @@ enum class SettingsKey : PreferenceManager.Key {
             MeasurementSystem -> CelestiaString("Measure Units", "Measurement system")
             TemperatureScale -> CelestiaString("Temperature Scale", "")
             ScriptSystemAccessPolicy -> CelestiaString("Script System Access Policy", "Policy for managing lua script's access to the system")
+            ScriptRunMode -> CelestiaString("Script Run Mode", "Setting for replacing scripts or running them concurrently")
             StarColors -> CelestiaString("Star Colors", "")
             FaintestVisible -> CelestiaString("Faintest Stars", "Control the faintest star that Celestia should display")
             AmbientLightLevel -> CelestiaString("Ambient Light", "In setting")
@@ -441,8 +457,10 @@ enum class SettingsKey : PreferenceManager.Key {
                 EnableReverseWheel,
                 EnableRayBasedDragging,
                 EnableFocusZooming,
+                EnableInteractionInertia,
                 EnableAlignCameraToSurfaceOnLand,
                 SeparateRayleighMieScaleHeights,
+                SceneMSAA,
             )
 
         val allIntCases: List<SettingsKey>
@@ -457,8 +475,11 @@ enum class SettingsKey : PreferenceManager.Key {
                 MeasurementSystem,
                 TemperatureScale,
                 ScriptSystemAccessPolicy,
+                ScriptRunMode,
                 StarColors,
                 ToneMapping,
+                ExposureMode,
+                AutoExposureMeteringRate,
             )
 
         val allDoubleCases: List<SettingsKey>
@@ -473,6 +494,9 @@ enum class SettingsKey : PreferenceManager.Key {
                 StarMaxIrradiance,
                 StarDimClipFactor,
                 StarExposure,
+                BloomStrength,
+                CameraExposureEV,
+                AutoExposureCompensation,
                 Exposure,
             )
     }
@@ -509,7 +533,8 @@ class SettingsSliderItem(
     val minValue: Double = 0.0,
     val maxValue: Double = 1.0,
     val isLogarithmic: Boolean = false,
-    val subtitle: String? = null
+    val subtitle: String? = null,
+    val steps: Int = 0,
 ) : SettingsItem {
     val key: String = internalKey.valueString
 
@@ -604,18 +629,24 @@ class SettingsPreferenceSelectionItem(
         get() = displayName
 }
 
+class SettingsPreferenceResetItem(
+    private val displayName: String
+) : SettingsItem {
+    override val name: String
+        get() = displayName
+}
+
 class SettingsSelectionSingleItem(
     val key: String,
     private val displayName: String,
     val options: List<Pair<Int, String>>,
     val defaultSelection: Int,
-    val showTitle: Boolean = true,
-    val subtitle: String? = null
+    val optionSubtitles: Map<Int, String> = emptyMap(),
 ) : SettingsItem {
     override val name: String
         get() = displayName
 
-    constructor(key: SettingsKey, displayName: String, options: List<Pair<Int, String>>, defaultSelection: Int, showTitle: Boolean = true, subtitle: String? = null) : this(key.valueString, displayName, options, defaultSelection, showTitle, subtitle)
+    constructor(key: SettingsKey, displayName: String, options: List<Pair<Int, String>>, defaultSelection: Int, optionSubtitles: Map<Int, String> = emptyMap()) : this(key.valueString, displayName, options, defaultSelection, optionSubtitles)
 }
 
 class SettingsCurrentTimeItem : SettingsItem {

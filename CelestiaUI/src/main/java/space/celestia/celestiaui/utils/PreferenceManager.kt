@@ -24,14 +24,18 @@ class PreferenceManager(context: Context, name: String) {
     enum class PredefinedKey : Key {
         DataVersion,
         OnboardMessage,
+        ControlViewRestoreHintAcknowledged,
         DataDirPath,
         ConfigFilePath,
         FullDPI,
+        RenderingScale,
         MSAA,
+        PresentationMSAA,
         FrameRateOption,
         Language,
         PrivacyPolicyAccepted,
         LastNewsID,
+        RecentSearches,
         ControllerRemapA,
         ControllerRemapB,
         ControllerRemapX,
@@ -40,6 +44,8 @@ class PreferenceManager(context: Context, name: String) {
         ControllerRemapLB,
         ControllerRemapRT,
         ControllerRemapRB,
+        ControllerRemapL3,
+        ControllerRemapR3,
         ControllerRemapDpadLeft,
         ControllerRemapDpadUp,
         ControllerRemapDpadRight,
@@ -49,6 +55,7 @@ class PreferenceManager(context: Context, name: String) {
         ControllerEnableLeftThumbstick,
         ControllerEnableRightThumbstick,
         ContextMenu,
+        TwoFingerPanAndRotation,
         PickSensitivity,
         NormalFontPath,
         NormalFontIndex,
@@ -67,7 +74,6 @@ class PreferenceManager(context: Context, name: String) {
         PushLatestNews,
         PushFeaturedAddon,
         FCMToken,
-        SRGBRendering,
         ShadowMapSize
         ;
 

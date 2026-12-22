@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.5.0)
+cmake_minimum_required(VERSION 3.13)
+project(Celestia LANGUAGES C CXX)
 
 set(CELESTIA_DIR ${CMAKE_SOURCE_DIR}/../../../../../Celestia)
 set(CELESTIA_SRC_DIR "${CELESTIA_DIR}/src")
@@ -25,6 +26,8 @@ set(CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celestia/helper.h
         ${CELESTIA_SRC_DIR}/celestia/hud.cpp
         ${CELESTIA_SRC_DIR}/celestia/hud.h
+        ${CELESTIA_SRC_DIR}/celestia/interactioninertia.h
+        ${CELESTIA_SRC_DIR}/celestia/luatouchregion.h
         ${CELESTIA_SRC_DIR}/celestia/loaddso.cpp
         ${CELESTIA_SRC_DIR}/celestia/loaddso.h
         ${CELESTIA_SRC_DIR}/celestia/loadsso.cpp
@@ -83,6 +86,7 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celutil/filetype.cpp
         ${CELESTIA_SRC_DIR}/celutil/filetype.h
         ${CELESTIA_SRC_DIR}/celutil/flag.h
+        ${CELESTIA_SRC_DIR}/celutil/fmtutil.h
         ${CELESTIA_SRC_DIR}/celutil/formatnum.cpp
         ${CELESTIA_SRC_DIR}/celutil/formatnum.h
         ${CELESTIA_SRC_DIR}/celutil/fsutils.cpp
@@ -121,6 +125,8 @@ list(APPEND CELESTIA_SOURCES
 list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celscript/common/script.cpp
         ${CELESTIA_SRC_DIR}/celscript/common/script.h
+        ${CELESTIA_SRC_DIR}/celscript/common/scriptrunner.cpp
+        ${CELESTIA_SRC_DIR}/celscript/common/scriptrunner.h
         ${CELESTIA_SRC_DIR}/celscript/common/scriptmaps.cpp
         ${CELESTIA_SRC_DIR}/celscript/common/scriptmaps.h
         ${CELESTIA_SRC_DIR}/celscript/legacy/cmdparser.cpp
@@ -142,9 +148,17 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celscript/lua/celx_gl.cpp
         ${CELESTIA_SRC_DIR}/celscript/lua/celx_gl.h
         ${CELESTIA_SRC_DIR}/celscript/lua/celx.h
+        ${CELESTIA_SRC_DIR}/celscript/lua/celx_http.cpp
+        ${CELESTIA_SRC_DIR}/celscript/lua/celx_text.cpp
+        ${CELESTIA_SRC_DIR}/celscript/lua/celx_hud.cpp
+        ${CELESTIA_SRC_DIR}/celscript/lua/celx_hud.h
+        ${CELESTIA_SRC_DIR}/celscript/lua/celx_video.cpp
+        ${CELESTIA_SRC_DIR}/celscript/lua/celx_video.h
         ${CELESTIA_SRC_DIR}/celscript/lua/celx_internal.h
         ${CELESTIA_SRC_DIR}/celscript/lua/celx_misc.cpp
         ${CELESTIA_SRC_DIR}/celscript/lua/celx_misc.h
+        ${CELESTIA_SRC_DIR}/celscript/lua/celx_model.cpp
+        ${CELESTIA_SRC_DIR}/celscript/lua/celx_model.h
         ${CELESTIA_SRC_DIR}/celscript/lua/celx_object.cpp
         ${CELESTIA_SRC_DIR}/celscript/lua/celx_object.h
         ${CELESTIA_SRC_DIR}/celscript/lua/celx_observer.cpp
@@ -165,6 +179,7 @@ list(APPEND CELESTIA_SOURCES
 
 list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celcompat/charconv.h
+        ${CELESTIA_SRC_DIR}/celcompat/byteswap.h
         )
 
 list(APPEND CELESTIA_SOURCES
@@ -175,6 +190,7 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celmodel/modelfile.cpp
         ${CELESTIA_SRC_DIR}/celmodel/modelfile.h
         ${CELESTIA_SRC_DIR}/celmodel/model.h
+        ${CELESTIA_SRC_DIR}/celmodel/pbr.h
         ${CELESTIA_SRC_DIR}/celmodel/tangents.cpp
         )
 
@@ -230,6 +246,8 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celrender/eclipticlinerenderer.h
         ${CELESTIA_SRC_DIR}/celrender/galaxyrenderer.cpp
         ${CELESTIA_SRC_DIR}/celrender/galaxyrenderer.h
+        ${CELESTIA_SRC_DIR}/celrender/galaxyvolumerenderer.cpp
+        ${CELESTIA_SRC_DIR}/celrender/galaxyvolumerenderer.h
         ${CELESTIA_SRC_DIR}/celrender/globularrenderer.cpp
         ${CELESTIA_SRC_DIR}/celrender/globularrenderer.h
         ${CELESTIA_SRC_DIR}/celrender/largestarrenderer.cpp
@@ -251,6 +269,7 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celrender/rendererfwd.h
         ${CELESTIA_SRC_DIR}/celrender/ringrenderer.cpp
         ${CELESTIA_SRC_DIR}/celrender/ringrenderer.h
+        ${CELESTIA_SRC_DIR}/celrender/ringslice.h
         ${CELESTIA_SRC_DIR}/celrender/skygridrenderer.cpp
         ${CELESTIA_SRC_DIR}/celrender/skygridrenderer.h
         ${CELESTIA_SRC_DIR}/celrender/gl/binder.cpp
@@ -270,6 +289,8 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celengine/atmosphere.h
         ${CELESTIA_SRC_DIR}/celengine/axisarrow.cpp
         ${CELESTIA_SRC_DIR}/celengine/axisarrow.h
+        ${CELESTIA_SRC_DIR}/celengine/bloom.cpp
+        ${CELESTIA_SRC_DIR}/celengine/bloom.h
         ${CELESTIA_SRC_DIR}/celengine/body.cpp
         ${CELESTIA_SRC_DIR}/celengine/body.h
         ${CELESTIA_SRC_DIR}/celengine/boundaries.cpp
@@ -286,6 +307,10 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celengine/curveplot.h
         ${CELESTIA_SRC_DIR}/celengine/deepskyobj.cpp
         ${CELESTIA_SRC_DIR}/celengine/deepskyobj.h
+        ${CELESTIA_SRC_DIR}/celengine/depthpartition.cpp
+        ${CELESTIA_SRC_DIR}/celengine/depthpartition.h
+        ${CELESTIA_SRC_DIR}/celengine/dsobrowser.cpp
+        ${CELESTIA_SRC_DIR}/celengine/dsobrowser.h
         ${CELESTIA_SRC_DIR}/celengine/dsodb.cpp
         ${CELESTIA_SRC_DIR}/celengine/dsodb.h
         ${CELESTIA_SRC_DIR}/celengine/dsodbbuilder.cpp
@@ -294,6 +319,10 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celengine/dsooctree.h
         ${CELESTIA_SRC_DIR}/celengine/dsorenderer.cpp
         ${CELESTIA_SRC_DIR}/celengine/dsorenderer.h
+        ${CELESTIA_SRC_DIR}/celengine/eclipse.cpp
+        ${CELESTIA_SRC_DIR}/celengine/eclipse.h
+        ${CELESTIA_SRC_DIR}/celengine/eclipsetexture.cpp
+        ${CELESTIA_SRC_DIR}/celengine/eclipsetexture.h
         ${CELESTIA_SRC_DIR}/celengine/fisheyeprojectionmode.cpp
         ${CELESTIA_SRC_DIR}/celengine/fisheyeprojectionmode.h
         ${CELESTIA_SRC_DIR}/celengine/frame.cpp
@@ -306,6 +335,13 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celengine/galaxy.h
         ${CELESTIA_SRC_DIR}/celengine/galaxyform.cpp
         ${CELESTIA_SRC_DIR}/celengine/galaxyform.h
+        ${CELESTIA_SRC_DIR}/celengine/galaxyirregular.cpp
+        ${CELESTIA_SRC_DIR}/celengine/galaxylight.cpp
+        ${CELESTIA_SRC_DIR}/celengine/galaxylight.h
+        ${CELESTIA_SRC_DIR}/celengine/galaxymodel.cpp
+        ${CELESTIA_SRC_DIR}/celengine/galaxymodel.h
+        ${CELESTIA_SRC_DIR}/celengine/galaxyphotometry.cpp
+        ${CELESTIA_SRC_DIR}/celengine/galaxyphotometry.h
         ${CELESTIA_SRC_DIR}/celengine/geometry.cpp
         ${CELESTIA_SRC_DIR}/celengine/geometry.h
         ${CELESTIA_SRC_DIR}/celengine/geometrytraits.h
@@ -314,6 +350,18 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celengine/glmarker.cpp
         ${CELESTIA_SRC_DIR}/celengine/globular.cpp
         ${CELESTIA_SRC_DIR}/celengine/globular.h
+        ${CELESTIA_SRC_DIR}/celengine/cgltf.cpp
+        ${CELESTIA_SRC_DIR}/celengine/gltf.cpp
+        ${CELESTIA_SRC_DIR}/celengine/gltf.h
+        ${CELESTIA_SRC_DIR}/celengine/gltfaccessor.h
+        ${CELESTIA_SRC_DIR}/celengine/gltfanimation.cpp
+        ${CELESTIA_SRC_DIR}/celengine/gltfanimation.h
+        ${CELESTIA_SRC_DIR}/celengine/gltfdraworder.h
+        ${CELESTIA_SRC_DIR}/celengine/gltfmaterial.cpp
+        ${CELESTIA_SRC_DIR}/celengine/gltfmaterial.h
+        ${CELESTIA_SRC_DIR}/celengine/gltfshader.h
+        ${CELESTIA_SRC_DIR}/celengine/gltftexture.cpp
+        ${CELESTIA_SRC_DIR}/celengine/gltftexture.h
         ${CELESTIA_SRC_DIR}/celengine/glshader.cpp
         ${CELESTIA_SRC_DIR}/celengine/glshader.h
         ${CELESTIA_SRC_DIR}/celengine/imageoverlay.cpp
@@ -361,6 +409,8 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celengine/referencemark.h
         ${CELESTIA_SRC_DIR}/celengine/rendcontext.cpp
         ${CELESTIA_SRC_DIR}/celengine/rendcontext.h
+        ${CELESTIA_SRC_DIR}/celengine/radiometry.cpp
+        ${CELESTIA_SRC_DIR}/celengine/radiometry.h
         ${CELESTIA_SRC_DIR}/celengine/render.cpp
         ${CELESTIA_SRC_DIR}/celengine/render.h
         ${CELESTIA_SRC_DIR}/celengine/renderflags.h
@@ -403,6 +453,17 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celengine/stellarclass.cpp
         ${CELESTIA_SRC_DIR}/celengine/stellarclass.h
         ${CELESTIA_SRC_DIR}/celengine/surface.h
+        ${CELESTIA_SRC_DIR}/celengine/surfacepsf.cpp
+        ${CELESTIA_SRC_DIR}/celengine/surfacepsf.h
+        ${CELESTIA_SRC_DIR}/celengine/terrain.cpp
+        ${CELESTIA_SRC_DIR}/celengine/terrain.h
+        ${CELESTIA_SRC_DIR}/celengine/terrainlod.cpp
+        ${CELESTIA_SRC_DIR}/celengine/terrainlod.h
+        ${CELESTIA_SRC_DIR}/celengine/terrainrenderer.cpp
+        ${CELESTIA_SRC_DIR}/celengine/terrainrenderer.h
+        ${CELESTIA_SRC_DIR}/celengine/terrainshader.h
+        ${CELESTIA_SRC_DIR}/celengine/terraintiles.cpp
+        ${CELESTIA_SRC_DIR}/celengine/terraintiles.h
         ${CELESTIA_SRC_DIR}/celengine/texmanager.cpp
         ${CELESTIA_SRC_DIR}/celengine/texmanager.h
         ${CELESTIA_SRC_DIR}/celengine/textlayout.cpp
@@ -424,6 +485,7 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celengine/urlmanager.h
         ${CELESTIA_SRC_DIR}/celengine/videooverlay.cpp
         ${CELESTIA_SRC_DIR}/celengine/videooverlay.h
+        ${CELESTIA_SRC_DIR}/celengine/videoplayback.h
         ${CELESTIA_SRC_DIR}/celengine/viewporteffect.cpp
         ${CELESTIA_SRC_DIR}/celengine/viewporteffect.h
         ${CELESTIA_SRC_DIR}/celengine/virtualtex.cpp
@@ -470,11 +532,28 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_SRC_DIR}/celmath/vecgl.h
         )
 
+if (EXISTS "${CELESTIA_SRC_DIR}/celengine/autoexposure.cpp")
+    list(APPEND CELESTIA_SOURCES
+            ${CELESTIA_SRC_DIR}/celengine/autoexposure.cpp
+            ${CELESTIA_SRC_DIR}/celengine/autoexposure.h
+            )
+endif()
+
+if (EXISTS "${CELESTIA_SRC_DIR}/celengine/multiscattering.cpp")
+    list(APPEND CELESTIA_SOURCES
+            ${CELESTIA_SRC_DIR}/celengine/multiscattering.cpp
+            ${CELESTIA_SRC_DIR}/celengine/multiscattering.h
+            ${CELESTIA_SRC_DIR}/celengine/scatteringcache.cpp
+            ${CELESTIA_SRC_DIR}/celengine/scatteringcache.h
+            )
+endif()
 
 set(CELESTIA_JNI_DIR ${CMAKE_SOURCE_DIR})
 
 list(APPEND CELESTIA_SOURCES
         ${CELESTIA_JNI_DIR}/CelestiaAppCore.cpp
+        ${CELESTIA_JNI_DIR}/CelestiaHttp.cpp
+        ${CELESTIA_JNI_DIR}/CelestiaTextRequest.cpp
         ${CELESTIA_JNI_DIR}/CelestiaSimulation.cpp
         ${CELESTIA_JNI_DIR}/CelestiaSelection.cpp
         ${CELESTIA_JNI_DIR}/CelestiaAstroObject.cpp
@@ -498,6 +577,7 @@ list(APPEND CELESTIA_SOURCES
         ${CELESTIA_JNI_DIR}/CelestiaObserver.cpp
         ${CELESTIA_JNI_DIR}/CelestiaDestination.cpp
         ${CELESTIA_JNI_DIR}/CelestiaFont.cpp
+        ${CELESTIA_JNI_DIR}/CelestiaNativeFonts.cpp
         )
 
 if (FLAVOR STREQUAL "mobile")
@@ -509,7 +589,7 @@ set(THIRD_PARTY_DIR "${CMAKE_SOURCE_DIR}/../../../../dependencies")
 set(THIRD_PARTY_LIB_DIR "${THIRD_PARTY_DIR}/libs")
 set(THIRD_PARTY_INCLUDE_DIR "${THIRD_PARTY_DIR}/include")
 
-set(CMAKE_CXX_STANDARD  20)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_definitions(-DENABLE_NLS)
@@ -518,7 +598,6 @@ add_definitions(-DGL_ES)
 add_definitions(-DUSE_MINIAUDIO)
 add_definitions(-DUSE_FFMPEG)
 add_definitions(-DCELX)
-add_definitions(-DUSE_ICU)
 add_definitions(-DBOOST_NO_EXCEPTIONS)
 
 if (NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -532,6 +611,7 @@ endif()
 include_directories(
         ${CMAKE_SOURCE_DIR}
         ${CELESTIA_SRC_DIR}
+        ${CELESTIA_DIR}/thirdparty/cgltf
         ${THIRD_PARTY_INCLUDE_DIR}/boost
         ${THIRD_PARTY_INCLUDE_DIR}/cspice
         ${THIRD_PARTY_INCLUDE_DIR}/luajit
@@ -553,8 +633,6 @@ include_directories(
 if (NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_link_options("LINKER:--build-id=none")
 endif()
-
-add_compile_definitions(CELESTIA_API_VERSION=1)
 
 add_library(cspice STATIC IMPORTED)
 set_target_properties(cspice PROPERTIES IMPORTED_LOCATION ${THIRD_PARTY_LIB_DIR}/${CMAKE_ANDROID_ARCH_ABI}/cspice.a)
@@ -626,6 +704,7 @@ target_link_libraries(
         ffmpeg
         EGL
         android
+        dl
         ${log-lib} )
 
 if (FLAVOR STREQUAL "mobile")

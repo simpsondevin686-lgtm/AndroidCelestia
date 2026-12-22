@@ -9,25 +9,37 @@
 
 package space.celestia.celestiaui.resource.model
 
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONException
 import org.json.JSONObject
 import space.celestia.celestiaui.utils.PreferenceManager
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.util.UUID
 
 class FeatureFlagsManager(
     private val resourceAPI: ResourceAPIService,
     private val preferenceManager: PreferenceManager,
     private val platform: String,
-    private val distribution: String?,
-    private val version: String
+    private val distribution: suspend () -> String?,
+    private val version: String,
+    private val overrideFile: File
 ) {
     companion object {
         // Add new flag keys here
-        private val flagKeys = listOf("dummy", "composeSurfaceV5")
+        private val flagKeys = listOf("dummy", "systemFonts", "interactionInertia")
+        private val overrideStorageKey = PreferenceManager.CustomKey("FeatureFlagOverrides")
     }
 
     suspend fun update(lang: String) {
+        val overrides = withContext(Dispatchers.IO) { localOverrides().toString() }
+        preferenceManager[overrideStorageKey] = overrides
+
         try {
-            val result = resourceAPI.features(platform = platform, distribution = distribution, lang = lang, version = version)
+            val result = resourceAPI.features(platform = platform, distribution = distribution(), lang = lang, version = version)
 
             val deviceIdKey = PreferenceManager.PredefinedKey.DeviceID
             val deviceId = preferenceManager[deviceIdKey] ?: run {
@@ -52,16 +64,45 @@ class FeatureFlagsManager(
     }
 
     fun get(): FeatureFlags {
-        val stored = preferenceManager[PreferenceManager.PredefinedKey.FeatureFlags]
-            ?: return FeatureFlags()
-        return try {
-            val json = JSONObject(stored)
-            FeatureFlags(
-                dummy = json.optBoolean("dummy", false),
-                composeSurfaceV5 = json.optBoolean("composeSurfaceV5", false),
-            )
-        } catch (_: Throwable) {
-            FeatureFlags()
+        val evaluated = mutableMapOf<String, Boolean>()
+        for (storageKey in listOf(PreferenceManager.PredefinedKey.FeatureFlags, overrideStorageKey)) {
+            val stored = preferenceManager[storageKey] ?: continue
+            try {
+                val json = JSONObject(stored)
+                for (key in flagKeys) {
+                    val value = json.opt(key)
+                    if (value is Boolean)
+                        evaluated[key] = value
+                }
+            } catch (_: JSONException) {}
         }
+        return FeatureFlags(
+            dummy = evaluated["dummy"] ?: false,
+            systemFonts = evaluated["systemFonts"] ?: false,
+            interactionInertia = evaluated["interactionInertia"] ?: false,
+        )
+    }
+
+    private fun localOverrides(): JSONObject {
+        val evaluated = JSONObject()
+        try {
+            val overrides = JSONObject(overrideFile.readText())
+            for (key in flagKeys) {
+                if (!overrides.has(key)) continue
+                val value = overrides.get(key)
+                if (value is Boolean)
+                    evaluated.put(key, value)
+                else
+                    Log.w("FeatureFlagsManager", "Ignoring non-Boolean feature flag override: $key")
+            }
+        } catch (error: FileNotFoundException) {
+            if (overrideFile.exists() || overrideFile.parentFile?.canRead() == false)
+                Log.e("FeatureFlagsManager", "Unable to read feature flag overrides: $overrideFile", error)
+        } catch (error: IOException) {
+            Log.e("FeatureFlagsManager", "Unable to read feature flag overrides: $overrideFile", error)
+        } catch (error: JSONException) {
+            Log.e("FeatureFlagsManager", "Invalid feature flag overrides: $overrideFile", error)
+        }
+        return evaluated
     }
 }

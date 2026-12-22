@@ -16,7 +16,11 @@ plugins {
 }
 
 android {
-    compileSdk = libs.versions.compile.sdk.get().toInt()
+    compileSdk {
+        version = release(libs.versions.compile.sdk.asProvider().get().toInt()) {
+            minorApiLevel = libs.versions.compile.sdk.minor.get().toInt()
+        }
+    }
     buildToolsVersion = libs.versions.build.tools.get()
     ndkVersion = libs.versions.ndk.get()
 
@@ -86,5 +90,7 @@ kotlin {
 
 dependencies {
     implementation(libs.androidx.annotation)
+    implementation(libs.okhttp)
+    testImplementation(libs.junit)
     "mobileImplementation"(libs.androidx.games.frame.pacing)
 }

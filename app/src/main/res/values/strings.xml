@@ -12,9 +12,9 @@
 <resources>
     <string name="app_name">Celestia</string>
     <string name="celestia_language">en</string>
-    <string name="privacy_policy_alert_title">Privacy Policy and Service Agreement</string>
-    <string name="privacy_policy_alert_detail">Please read Privacy Policy and Service Agreement carefully.</string>
-    <string name="privacy_policy_alert_show_policy_button_title">View Policy</string>
+    <string name="privacy_policy_alert_title">Privacy Policy</string>
+    <string name="privacy_policy_alert_detail">Please read the Privacy Policy carefully.</string>
+    <string name="privacy_policy_alert_show_policy_button_title">View Privacy Policy</string>
     <string name="privacy_policy_alert_accept_button_title">Agree</string>
     <string name="privacy_policy_alert_decline_button_title">Not Now</string>
 
@@ -47,18 +47,18 @@
 
     <plurals name="subscription_offer_price_template_per_year_multiple">
         <item quantity="one">%1$s every year</item>
-        <item quantity="other">%1$s every $2$d years</item>
+        <item quantity="other">%1$s every %2$d years</item>
     </plurals>
     <plurals name="subscription_offer_price_template_per_month_multiple">
         <item quantity="one">%1$s every month</item>
-        <item quantity="other">%1$s every $2$d months</item>
+        <item quantity="other">%1$s every %2$d months</item>
     </plurals>
     <plurals name="subscription_offer_price_template_per_week_multiple">
         <item quantity="one">%1$s every week</item>
-        <item quantity="other">%1$s every $2$d weeks</item>
+        <item quantity="other">%1$s every %2$d weeks</item>
     </plurals>
     <plurals name="subscription_offer_price_template_per_day_multiple">
         <item quantity="one">%1$s every day</item>
-        <item quantity="other">%1$s every $2$d days</item>
+        <item quantity="other">%1$s every %2$d days</item>
     </plurals>
 </resources>

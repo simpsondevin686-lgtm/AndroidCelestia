@@ -22,6 +22,7 @@ import space.celestia.celestiaui.settings.viewmodel.SettingsFontItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsKey
 import space.celestia.celestiaui.settings.viewmodel.SettingsLanguageItem
+import space.celestia.celestiaui.settings.viewmodel.SettingsPreferenceResetItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsPreferenceSelectionItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsPreferenceSliderItem
 import space.celestia.celestiaui.settings.viewmodel.SettingsPreferenceSwitchItem
@@ -36,6 +37,7 @@ import space.celestia.celestiaui.settings.viewmodel.commonRendererItems
 import space.celestia.celestiaui.settings.viewmodel.outputRenderingItem
 import space.celestia.celestiaui.settings.viewmodel.rendererQualityItem
 import space.celestia.celestiaui.settings.viewmodel.settingUnmarkAllID
+import space.celestia.celestiaui.settings.viewmodel.visibleWhen
 import space.celestia.celestiaui.utils.CelestiaString
 import space.celestia.celestiaui.utils.PreferenceManager
 
@@ -213,7 +215,7 @@ private val staticTimeAndRegionItems: List<SettingsItem> = listOf(
             SettingsSelectionSingleItem(key = SettingsKey.TimeZone, options = listOf(
                 Pair(0, CelestiaString("Local Time", "")),
                 Pair(1, CelestiaString("UTC", "")),
-            ), displayName = SettingsKey.TimeZone.displayName, defaultSelection = 0, showTitle = false)
+            ), displayName = SettingsKey.TimeZone.displayName, defaultSelection = 0)
         )
     ),
     SettingsCommonItem.create(
@@ -224,22 +226,31 @@ private val staticTimeAndRegionItems: List<SettingsItem> = listOf(
                 Pair(1, CelestiaString("YYYY MMM DD HH:MM:SS TZ", "")),
                 Pair(2, CelestiaString("UTC Offset", "")),
                 Pair(3, CelestiaString("ISO 8601", "")),
-            ), displayName = SettingsKey.DateFormat.displayName, defaultSelection = 1, showTitle = false)
+            ), displayName = SettingsKey.DateFormat.displayName, defaultSelection = 1)
         )
     ),
     SettingsCurrentTimeItem(),
-    SettingsCommonItem.create(
+    SettingsCommonItem(
         SettingsKey.MeasurementSystem.displayName,
         listOf(
-            SettingsSelectionSingleItem(key = SettingsKey.MeasurementSystem, options = listOf(
-                Pair(0, CelestiaString("Metric", "Metric measurement system")),
-                Pair(1, CelestiaString("Imperial", "Imperial measurement system")),
-            ), displayName = SettingsKey.MeasurementSystem.displayName, defaultSelection = 0, showTitle = false),
-            SettingsSelectionSingleItem(key = SettingsKey.TemperatureScale, options = listOf(
-                Pair(0, CelestiaString("Kelvin", "Temperature scale")),
-                Pair(1, CelestiaString("Celsius", "Temperature scale")),
-                Pair(2, CelestiaString("Fahrenheit", "Temperature scale")),
-            ), displayName = SettingsKey.TemperatureScale.displayName, defaultSelection = 0, showTitle = true)
+            SettingsCommonItem.Section(
+                rows = listOf(
+                    SettingsSelectionSingleItem(key = SettingsKey.MeasurementSystem, options = listOf(
+                        Pair(0, CelestiaString("Metric", "Metric measurement system")),
+                        Pair(1, CelestiaString("Imperial", "Imperial measurement system")),
+                    ), displayName = SettingsKey.MeasurementSystem.displayName, defaultSelection = 0),
+                ),
+            ),
+            SettingsCommonItem.Section(
+                header = SettingsKey.TemperatureScale.displayName,
+                rows = listOf(
+                    SettingsSelectionSingleItem(key = SettingsKey.TemperatureScale, options = listOf(
+                        Pair(0, CelestiaString("Kelvin", "Temperature scale")),
+                        Pair(1, CelestiaString("Celsius", "Temperature scale")),
+                        Pair(2, CelestiaString("Fahrenheit", "Temperature scale")),
+                    ), displayName = SettingsKey.TemperatureScale.displayName, defaultSelection = 0),
+                ),
+            ),
         )
     ),
     SettingsCommonItem.create(
@@ -249,7 +260,7 @@ private val staticTimeAndRegionItems: List<SettingsItem> = listOf(
                 Pair(0, CelestiaString("None", "Empty HUD display")),
                 Pair(1, CelestiaString("Terse", "Terse HUD display")),
                 Pair(2, CelestiaString("Verbose", "Verbose HUD display")),
-            ), displayName = SettingsKey.HudDetail.displayName, defaultSelection = 1, showTitle = false),
+            ), displayName = SettingsKey.HudDetail.displayName, defaultSelection = 1),
         )
     ),
     SettingsLanguageItem(),
@@ -258,8 +269,14 @@ private val staticTimeAndRegionItems: List<SettingsItem> = listOf(
 private val staticRendererItems: List<SettingsItem> = commonRendererItems + listOf(
     SettingsRefreshRateItem(),
 ) + rendererQualityItem(listOf(
-    SettingsPreferenceSwitchItem(PreferenceManager.PredefinedKey.FullDPI, CelestiaString("HiDPI", "HiDPI support in display"), true),
-    SettingsPreferenceSwitchItem(PreferenceManager.PredefinedKey.MSAA, CelestiaString("Anti-aliasing", "")),
+    SettingsPreferenceSelectionItem(
+        PreferenceManager.PredefinedKey.RenderingScale,
+        CelestiaString("Rendering Scale", "Resolution scale for rendering"),
+        options = listOf(0 to CelestiaString("Native", "Use the display's native rendering scale")) +
+            (1..4).map { it to "$it\u00D7" },
+        defaultSelection = 0
+    ),
+    SettingsPreferenceSwitchItem(PreferenceManager.PredefinedKey.PresentationMSAA, CelestiaString("Overlay anti-aliasing", "Anti-aliasing for labels, markers, and other overlays")),
 )) + listOf(
     outputRenderingItem(listOf(
         SettingsCommonItem.Section(
@@ -289,6 +306,10 @@ val gameControllerRemapOptions = listOf(
     Pair(JoystickAction.Key.Celestia.RollRight.key, CelestiaString("Roll Right", "Game controller action")),
 )
 
+val gameControllerRemapOptionsWithDefault = listOf(
+    Pair(JoystickAction.Key.Default.key, CelestiaString("Default", "")),
+) + gameControllerRemapOptions
+
 private val staticAdvancedItems: List<SettingsItem> = listOf(
     SettingsCommonItem(
         CelestiaString("Interaction", "Settings for interaction"),
@@ -298,6 +319,8 @@ private val staticAdvancedItems: List<SettingsItem> = listOf(
                     SettingsSwitchItem(SettingsKey.EnableReverseWheel, representation = SettingsSwitchItem.Representation.Switch),
                     SettingsSwitchItem(SettingsKey.EnableRayBasedDragging, subtitle = CelestiaString("Dragging behavior based on change of pick rays instead of screen coordinates", ""), representation = SettingsSwitchItem.Representation.Switch),
                     SettingsSwitchItem(SettingsKey.EnableFocusZooming, subtitle = CelestiaString("Zooming behavior keeping the original focus location on screen", ""), representation = SettingsSwitchItem.Representation.Switch),
+                    SettingsSwitchItem(SettingsKey.EnableInteractionInertia, representation = SettingsSwitchItem.Representation.Switch, subtitle = CelestiaString("Continue camera movement after releasing a drag", "")).visibleWhen { it.featureFlags.interactionInertia },
+                    SettingsPreferenceSwitchItem(PreferenceManager.PredefinedKey.TwoFingerPanAndRotation, displayName = CelestiaString("Two-Finger Rotation and Pan", ""), true, subtitle = CelestiaString("Rotate and pan with two fingers. Pinch zoom remains enabled.", "")),
                     SettingsPreferenceSliderItem(PreferenceManager.PredefinedKey.PickSensitivity, displayName = CelestiaString("Sensitivity", "Setting for sensitivity for selecting an object"), subtitle = CelestiaString("Sensitivity for object selection", "Notes for the sensitivity setting"), minValue = 1.0, maxValue = 20.0, defaultValue = 10.0),
                     SettingsPreferenceSwitchItem(PreferenceManager.PredefinedKey.ContextMenu, displayName = CelestiaString("Context Menu", "Settings for whether context menu is enabled"), true, subtitle = CelestiaString("Context menu by long press or context click", "Description for how a context menu is triggered")),
                 ),
@@ -321,17 +344,19 @@ private val staticAdvancedItems: List<SettingsItem> = listOf(
             SettingsCommonItem.Section(
                 listOf(
                     SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapA, displayName = CelestiaString("A / X", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.Celestia.MoveSlower.key),
-                    SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapB, displayName = CelestiaString("B / Circle", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.None.key),
+                    SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapB, displayName = CelestiaString("B / Circle", "Game controller button"), options = gameControllerRemapOptionsWithDefault, defaultSelection = JoystickAction.Key.Default.key),
                     SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapX, displayName = CelestiaString("X / Square", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.Celestia.MoveFaster.key),
-                    SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapY, displayName = CelestiaString("Y / Triangle", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.None.key),
+                    SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapY, displayName = CelestiaString("Y / Triangle", "Game controller button"), options = gameControllerRemapOptionsWithDefault, defaultSelection = JoystickAction.Key.Default.key),
                     SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapDpadUp, displayName = CelestiaString("D-pad Up", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.Celestia.PitchUp.key),
                     SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapDpadDown, displayName = CelestiaString("D-pad Down", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.Celestia.PitchDown.key),
                     SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapDpadLeft, displayName = CelestiaString("D-pad Left", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.Celestia.RollLeft.key),
                     SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapDpadRight, displayName = CelestiaString("D-pad Right", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.Celestia.RollRight.key),
-                    SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapLB, displayName = CelestiaString("LB / L1", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.None.key),
+                    SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapLB, displayName = CelestiaString("LB / L1", "Game controller button"), options = gameControllerRemapOptionsWithDefault, defaultSelection = JoystickAction.Key.Default.key),
                     SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapLT, displayName = CelestiaString("LT / L2", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.Celestia.RollLeft.key),
-                    SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapRB, displayName = CelestiaString("RB / R1", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.None.key),
+                    SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapL3, displayName = CelestiaString("LS / L3", "Game controller button"), options = gameControllerRemapOptionsWithDefault, defaultSelection = JoystickAction.Key.Default.key),
+                    SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapRB, displayName = CelestiaString("RB / R1", "Game controller button"), options = gameControllerRemapOptionsWithDefault, defaultSelection = JoystickAction.Key.Default.key),
                     SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapRT, displayName = CelestiaString("RT / R2", "Game controller button"), options = gameControllerRemapOptions, defaultSelection = JoystickAction.Key.Celestia.RollRight.key),
+                    SettingsPreferenceSelectionItem(PreferenceManager.PredefinedKey.ControllerRemapR3, displayName = CelestiaString("RS / R3", "Game controller button"), options = gameControllerRemapOptionsWithDefault, defaultSelection = JoystickAction.Key.Default.key),
                 ),
                 header = CelestiaString("Buttons", "Settings for game controller buttons"),
             ),
@@ -343,24 +368,34 @@ private val staticAdvancedItems: List<SettingsItem> = listOf(
                     SettingsPreferenceSwitchItem(PreferenceManager.PredefinedKey.ControllerInvertY, displayName = CelestiaString("Invert Vertically", "Invert game controller thumbstick axis vertically"), false),
                 ),
                 header = CelestiaString("Thumbsticks", "Settings for game controller thumbsticks"),
+            ),
+            SettingsCommonItem.Section(
+                listOf(
+                    SettingsPreferenceResetItem(CelestiaString("Reset to Default", "Reset celestia.cfg, data directory location")),
+                )
             )
         )
     ),
-    SettingsDataLocationItem(),
     SettingsCommonItem(
-        CelestiaString("Security", "Security settings title"),
+        CelestiaString("Scripts", "Script settings section"),
         listOf(
             SettingsCommonItem.Section(
                 listOf(
+                    SettingsSelectionSingleItem(key = SettingsKey.ScriptRunMode, options = listOf(
+                        Pair(0, CelestiaString("Replace Existing Scripts", "Script run mode option")),
+                        Pair(1, CelestiaString("Run Concurrently", "Script run mode option")),
+                    ), displayName = SettingsKey.ScriptRunMode.displayName, defaultSelection = 0),
                     SettingsSelectionSingleItem(key = SettingsKey.ScriptSystemAccessPolicy, options = listOf(
                         Pair(0, CelestiaString("Ask", "Script system access policy option")),
                         Pair(1, CelestiaString("Allow", "Script system access policy option")),
                         Pair(2, CelestiaString("Deny", "Script system access policy option")),
-                    ), displayName = SettingsKey.ScriptSystemAccessPolicy.displayName, defaultSelection = 0, showTitle = true, subtitle = CelestiaString("Lua scripts' access to the file system", "Note for Script System Access Policy"))
+                    ), displayName = SettingsKey.ScriptSystemAccessPolicy.displayName, defaultSelection = 0)
                 ),
+                footer = Footer.Text(CelestiaString("Lua scripts' access to the file system", "Note for Script System Access Policy")),
             )
         )
     ),
+    SettingsDataLocationItem(),
 )
 
 private val staticOtherItems: List<SettingsItem> = listOf(

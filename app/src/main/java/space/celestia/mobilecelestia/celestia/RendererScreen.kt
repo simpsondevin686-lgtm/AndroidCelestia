@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,8 +46,9 @@ fun RendererScreen(pathToLoad: String, cfgToLoad: String, addonDirsToLoad: List<
     val density = LocalDensity.current.density
     val fontScale = LocalConfiguration.current.fontScale
     val layoutDirection = LocalLayoutDirection.current
-    val scaleFactor = if (viewModel.rendererSettings.enableFullResolution) 1.0f else (1.0f / density)
-    var surfaceSize by remember { mutableStateOf(IntSize.Zero) }
+    val scaleFactor = viewModel.rendererSettings.scaleFactorFor(density)
+    var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    val surfaceSize = IntSize((viewSize.width * scaleFactor).toInt(), (viewSize.height * scaleFactor).toInt())
     var haveSurface by remember { mutableStateOf(false) }
     var loadSuccess by remember { mutableStateOf(false) }
 
@@ -55,6 +57,10 @@ fun RendererScreen(pathToLoad: String, cfgToLoad: String, addonDirsToLoad: List<
     val currentSafeAreaInsets by rememberUpdatedState(safeAreaInsets)
     val currentDensity by rememberUpdatedState(density)
     val currentFontScale by rememberUpdatedState(fontScale)
+
+    SideEffect {
+        viewModel.renderer.mainSurfaceScale = scaleFactor
+    }
 
     fun renderChanges(): RenderChanges {
         return if (viewModel.renderer.hasPresentationSurface()) RenderChanges() else RenderChanges(scaling = currentDensity != viewModel.rendererSettings.density || currentFontScale != viewModel.rendererSettings.fontScale, safeArea = currentSafeAreaInsets != viewModel.rendererSettings.safeAreaInsets)
@@ -79,8 +85,9 @@ fun RendererScreen(pathToLoad: String, cfgToLoad: String, addonDirsToLoad: List<
         viewModel.appCore.updateContentScale(viewModel.rendererSettings, changes)
     }
 
-    fun loadCelestia(samples: Int): Boolean {
+    fun loadCelestia(): Boolean {
         val addonDirs = addonDirsToLoad.toTypedArray()
+        val luaHooks = viewModel.resourceManager.installedLuaHooks().toTypedArray()
 
         viewModel.appStatusReporter.updateState(AppStatusReporter.State.LOADING)
 
@@ -93,7 +100,7 @@ fun RendererScreen(pathToLoad: String, cfgToLoad: String, addonDirsToLoad: List<
         AppCore.setLocaleDirectoryPath("$pathToLoad/locale", languageOverride, countryCode)
 
         // Reading config, data
-        if (!viewModel.appCore.startSimulation(cfgToLoad, addonDirs, viewModel.appStatusReporter)) {
+        if (!viewModel.appCore.startSimulation(cfgToLoad, addonDirs, luaHooks, viewModel.appStatusReporter)) {
             // Read from fallback
             val fallbackConfigPath = viewModel.defaultFilePaths.configFilePath
             val fallbackDataPath = viewModel.defaultFilePaths.dataDirectoryPath
@@ -101,7 +108,7 @@ fun RendererScreen(pathToLoad: String, cfgToLoad: String, addonDirsToLoad: List<
                 celestiaRendererLoadingFromFallback()
                 AppCore.chdir(fallbackDataPath)
                 AppCore.setLocaleDirectoryPath("$fallbackDataPath/locale", languageOverride, countryCode)
-                if (!viewModel.appCore.startSimulation(fallbackConfigPath, addonDirs, viewModel.appStatusReporter)) {
+                if (!viewModel.appCore.startSimulation(fallbackConfigPath, addonDirs, luaHooks, viewModel.appStatusReporter)) {
                     viewModel.appStatusReporter.updateState(AppStatusReporter.State.LOADING_FAILURE)
                     return false
                 }
@@ -111,8 +118,11 @@ fun RendererScreen(pathToLoad: String, cfgToLoad: String, addonDirsToLoad: List<
             }
         }
 
+        // Keep inertia off until readSettings applies the rollout and saved preference.
+        viewModel.appCore.enableInteractionInertia = false
+
         // Prepare renderer
-        if (!viewModel.appCore.startRenderer(viewModel.rendererSettings.enableSRGBRendering, viewModel.rendererSettings.shadowMapSize)) {
+        if (!viewModel.appCore.startRenderer(viewModel.rendererSettings.shadowMapSize, if (viewModel.rendererSettings.enableMultisample) 4 else 1, viewModel.featureFlags.systemFonts)) {
             viewModel.appStatusReporter.updateState(AppStatusReporter.State.LOADING_FAILURE)
             return false
         }
@@ -215,15 +225,18 @@ fun RendererScreen(pathToLoad: String, cfgToLoad: String, addonDirsToLoad: List<
             }
         }
         viewModel.appStatusReporter.register(listener)
-        viewModel.renderer.setEngineStartedListener { samples ->
-            loadCelestia(samples)
+        viewModel.renderer.setEngineStartedListener {
+            loadCelestia()
         }
-        viewModel.renderer.startConditionally(activity, viewModel.rendererSettings.enableMultisample)
+        viewModel.renderer.startConditionally(activity, viewModel.rendererSettings.enablePresentationMultisample)
 
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.renderer.resume()
             } else if (event == Lifecycle.Event.ON_PAUSE) {
+                viewModel.executor.execute {
+                    viewModel.appCore.interactionUpdate(AppCore.INTERACTION_CANCEL, 0.0)
+                }
                 viewModel.renderer.pause()
             }
         }
@@ -237,12 +250,7 @@ fun RendererScreen(pathToLoad: String, cfgToLoad: String, addonDirsToLoad: List<
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onSizeChanged { size ->
-                surfaceSize = IntSize(
-                    (size.width.toFloat() * scaleFactor).toInt(),
-                    (size.height.toFloat() * scaleFactor).toInt()
-                )
-            }
+            .onSizeChanged { viewSize = it }
     ) {
         if (surfaceSize.width > 0 && surfaceSize.height > 0) {
             AndroidExternalSurface(

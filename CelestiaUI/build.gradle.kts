@@ -9,6 +9,7 @@
  * of the License, or (at your option) any later version.
  */
 
+import org.gradle.kotlin.dsl.preBuild
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -22,7 +23,11 @@ plugins {
 
 android {
     namespace = "space.celestia.celestiaui"
-    compileSdk = libs.versions.compile.sdk.get().toInt()
+    compileSdk {
+        version = release(libs.versions.compile.sdk.asProvider().get().toInt()) {
+            minorApiLevel = libs.versions.compile.sdk.minor.get().toInt()
+        }
+    }
     buildToolsVersion = libs.versions.build.tools.get()
 
     defaultConfig {
@@ -63,6 +68,21 @@ kotlin {
     }
 }
 
+val copyLocalizedFiles = tasks.register<Exec>("copyLocalizedFiles") {
+    description = "Copy localized CelestiaUI Android resources"
+    workingDir = projectDir
+    executable = "/bin/sh"
+    args = listOf(
+        rootProject.file("app/copy_localized_files.sh").absolutePath,
+        projectDir.resolve("src/main/res").absolutePath,
+        "CelestiaUI"
+    )
+}
+
+tasks.preBuild {
+    dependsOn(copyLocalizedFiles)
+}
+
 dependencies {
     implementation(libs.kotlin.stdlib)
     implementation(libs.androidx.appcompat)
@@ -91,7 +111,6 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
-    implementation(libs.androidx.hilt.navigation.compose)
 
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)

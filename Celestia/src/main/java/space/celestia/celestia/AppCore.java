@@ -116,6 +116,10 @@ public class AppCore {
         return c_startRenderer(pointer, shadowMapSize, samples, systemFonts);
     }
 
+
+
+
+
     public boolean startSimulation(@Nullable String configFileName, @Nullable String[] extraDirectories, @Nullable ProgressWatcher watcher) {
         return startSimulation(configFileName, extraDirectories, null, watcher);
     }
@@ -125,11 +129,6 @@ public class AppCore {
     }
 
     public boolean startSimulation(@Nullable String configFileName, @Nullable String[] extraDirectories, @Nullable String[] luaHooks, boolean meshLod, @Nullable ProgressWatcher watcher) {
-        initialized = c_startSimulation(pointer, configFileName, extraDirectories, luaHooks, meshLod, watcher);
-        return initialized;
-    }
-
-    public boolean startSimulation(@Nullable String configFileName, @Nullable String[] extraDirectories, @Nullable String[] luaHooks, @Nullable ProgressWatcher watcher) {
         initialized = c_startSimulation(pointer, configFileName, extraDirectories, luaHooks, meshLod, watcher);
         return initialized;
     }

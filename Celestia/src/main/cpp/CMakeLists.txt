@@ -554,6 +554,8 @@ if (NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_link_options("LINKER:--build-id=none")
 endif()
 
+add_compile_definitions(CELESTIA_API_VERSION=1)
+
 add_library(cspice STATIC IMPORTED)
 set_target_properties(cspice PROPERTIES IMPORTED_LOCATION ${THIRD_PARTY_LIB_DIR}/${CMAKE_ANDROID_ARCH_ABI}/cspice.a)
 
